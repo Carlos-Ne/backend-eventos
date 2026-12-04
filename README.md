@@ -1,4 +1,4 @@
-### 2. `README.md` — Repositório `backend-eventos`
+`README.md` — Repositório `backend-eventos`
 
 ```markdown
 # ⚙️ Backend - Módulo de Eventos (Casa São Domingos Sávio)
