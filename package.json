@@ -1,7 +1,7 @@
 {
-  "name": "back-end-mr-construcao",
+  "name": "back-end",
   "version": "1.0.0",
-  "description": "API REST modular e didática para o sistema comercial MR - Material de Construção",
+  "description": "API REST modular e didática para ",
   "main": "dist/server.js",
   "scripts": {
     "dev": "tsx watch src/server.ts",
@@ -27,7 +27,7 @@
   "author": "MR - Material de Construção",
   "license": "ISC",
   "dependencies": {
-    "@prisma/client": "6.19.3",
+    "@prisma/client": "^6.19.3",
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
