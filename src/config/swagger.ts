@@ -3,12 +3,12 @@ import { OpenAPIV3 } from 'openapi-types';
 export const swaggerDocument: OpenAPIV3.Document = {
   openapi: '3.0.0',
   info: {
-    title: 'MR - Material de Construção • API REST Comercial',
+    title: 'EV - eventos • API REST Comercial',
     version: '1.0.0',
     description:
-      'API REST modular e didática desenvolvida para servir como backend do sistema comercial de materiais de construção (MR - Material de Construção). Modelada estritamente com nomenclaturas em Português (PT-BR) conforme o design de referência do front-end.',
+      'API REST modular e didática desenvolvida para servir como backend do sistema de eventos (EV - Eventos). Modelada estritamente com nomenclaturas em Português (PT-BR) conforme o design de referência do front-end.',
     contact: {
-      name: 'Suporte TecInfo / MR Construção',
+      name: 'Suporte TecInfo / EV Eventos',
       email: 'admin@mrconstrucao.com.br',
     },
   },

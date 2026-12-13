@@ -20,11 +20,11 @@
     "typescript",
     "express",
     "rest-api",
-    "material-de-construcao",
+    "eventos",
     "swagger",
     "prisma"
   ],
-  "author": "MR - Material de Construção",
+  "author": "EV - eventos",
   "license": "ISC",
   "dependencies": {
     "@prisma/client": "^6.19.3",

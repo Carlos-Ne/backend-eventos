@@ -25,7 +25,7 @@ export class AuthService {
       throw new AppError('Credenciais inválidas.', 401);
     }
 
-    const secret = process.env.JWT_SECRET || 'mr_construcao_secret_key_super_segura_tecinfo_2026';
+    const secret = process.env.JWT_SECRET || 'eventos_secret_key_super_segura_tecinfo_2026';
     const token = jwt.sign(
       {
         id: usuario.id,

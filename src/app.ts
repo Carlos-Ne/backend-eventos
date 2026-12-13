@@ -21,11 +21,11 @@ app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
 const swaggerOptions = {
-  customSiteTitle: 'MR - Material de Construção • API Docs',
+  customSiteTitle: 'EV - Eventos • API Docs',
 };
 
 // Prefixo de Produção na VPS
-const PROD_BASE = '/tecinfo/labs/api-mr-construcao';
+const PROD_BASE = '/tecinfo/labs/api-eventos';
 
 // =================================================================
 // 📖 DOCUMENTAÇÃO SWAGGER UI
@@ -52,7 +52,7 @@ app.get(PROD_BASE, (_req, res) => {
 // 🚀 ENDPOINT INICIAL DA API (SERVER)
 // =================================================================
 const respostaInicialServidor = {
-  projeto: 'MR - Material de Construção • API REST Comercial',
+  projeto: 'EV - eventos • API REST Comercial',
   versao: '1.0.0',
   descricao:
     'API REST para gestão comercial, orçamentos, produtos e clientes adaptada ao design do front-end.',

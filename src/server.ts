@@ -7,7 +7,7 @@ const PORT = Number(process.env.PORT) || 3000;
 
 app.listen(PORT, () => {
   console.log('=====================================================');
-  console.log('MR - MATERIAL DE CONSTRUÇÃO • BACK-END API REST');
+  console.log('EV - EVENTOS • BACK-END API REST');
   console.log('   "Um jeito fácil de construir barato"');
   console.log('=====================================================');
   console.log(`Servidor rodando com sucesso em: http://localhost:${PORT}`);
