@@ -19,7 +19,7 @@ export interface CriarPedidoDTO {
   itens: CriarPedidoItemDTO[];
 }
 
-export interface AtualizarStatusPedidoDTO {
+export interface AtualizarPagamentoPedidoDTO {
   status_pagamento: StatusPagamento | string;
   txid?: string | null;
   codigo_pix?: string | null;
@@ -28,7 +28,7 @@ export interface AtualizarStatusPedidoDTO {
   data_pagamento?: string | Date | null;
 }
 
-export interface PedidoFiltroDTO {
+export interface ListarPedidosFiltroDTO {
   evento_id?: number;
   status_pagamento?: string;
   email?: string;

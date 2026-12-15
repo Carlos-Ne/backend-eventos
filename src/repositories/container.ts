@@ -15,7 +15,7 @@ import { AuthController } from '../controllers/auth.controller';
 import { ClienteController } from '../controllers/cliente.controller';
 import { ProdutoController } from '../controllers/produto.controller';
 import { OrcamentoController } from '../controllers/orcamento.controller';
-import { PedidoController } from '../controllers/pedudo.controller';
+import { PedidoController } from '../controllers/pedido.controller';
 
 export const prisma = new PrismaClient();
 
@@ -39,8 +39,22 @@ export const orcamentoService = new OrcamentoService(
 export const pedidoService = new PedidoService(pedidoRepository);
 
 // Controllers
-// export const authController = new AuthController(authService);
-// export const clienteController = new ClienteController(clienteService);
+export const authController = new AuthController(authService);
+export const clienteController = new ClienteController(clienteService);
 export const produtoController = new ProdutoController(produtoService);
 export const orcamentoController = new OrcamentoController(orcamentoService);
 export const pedidoController = new PedidoController(pedidoService);
+import { BazarItemRepository } from './bazar-item.repository';
+import { BazarItemService } from '../services/bazar-item.service';
+import { BazarItemController } from '../controllers/bazar-item.controller';
+
+export const bazarItemRepository = new BazarItemRepository(prisma);
+export const bazarItemService = new BazarItemService(bazarItemRepository);
+export const bazarItemController = new BazarItemController(bazarItemService);
+import { EventoRepository } from './evento.repository';
+import { EventosService } from '../services/eventos.service';
+import { EventoController } from '../controllers/evento.controller';
+
+export const eventoRepository = new EventoRepository(prisma);
+export const eventosService = new EventosService(eventoRepository);
+export const eventoController = new EventoController(eventosService);

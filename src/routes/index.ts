@@ -1,9 +1,8 @@
 import { Router } from 'express';
-import { orcamentoRoutes } from './orcamento.routes';
+// import { orcamentoRoutes } from './orcamento.routes';
 import { produtoRoutes } from './produto.routes';
-import { pedidosRoutes } from './pedidos.roures';
-// Se o seu itens.routes.ts exportar `itensRoutes` (ou `default`), importe aqui:
-// import { itensRoutes } from './itens.routes';
+import { pedidosRoutes } from './pedidos.routes';
+import { itensRoutes } from './itens.routes';
 
 export const routes = Router();
 
@@ -23,6 +22,6 @@ routes.get('/health', (_req, res) => {
 routes.use('/produtos', produtoRoutes);
 // routes.use('/orcamentos', orcamentoRoutes);
 routes.use('/pedidos', pedidosRoutes);
-// routes.use('/itens', itensRoutes);
+routes.use('/itens', itensRoutes);
 
 export default routes;
