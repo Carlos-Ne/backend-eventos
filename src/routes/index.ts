@@ -1,27 +1,30 @@
-import { Router } from 'express';
-// import { orcamentoRoutes } from './orcamento.routes';
-import { produtoRoutes } from './produto.routes';
-import { pedidosRoutes } from './pedidos.routes';
-import { itensRoutes } from './itens.routes';
+// =================================================================
+// ROTAS — junta tudo
+// -----------------------------------------------------------------
+// Públicas (cliente): /eventos, /itens, /apadrinhamentos, /carrinhos, /pedidos
+// Admin (login):      /admin/...
+// Integração:         /webhooks/asaas
+// Desenvolvimento:    /auth/...
+// =================================================================
+import { Router } from "express"
+import { adminRoutes } from "./admin.routes"
+import { apadrinhamentosRoutes } from "./apadrinhamentos.routes"
+import { authRoutes } from "./auth.routes"
+import { carrinhosRoutes } from "./carrinhos.routes"
+import { eventosRoutes } from "./eventos.routes"
+import { itensRoutes } from "./itens.routes"
+import { pedidosRoutes } from "./pedidos.routes"
+import { webhooksRoutes } from "./webhooks.routes"
 
-export const routes = Router();
+export const routes = Router()
 
-// Rota de status/healthcheck da API
-routes.get('/health', (_req, res) => {
-  res.status(200).json({
-    status: 'online',
-    aplicacao: 'EV, Eventos',
-    versao: '1.0.0',
-    dataHora: new Date().toISOString(),
-  });
-});
+routes.use("/eventos", eventosRoutes)
+routes.use("/itens", itensRoutes)
+routes.use("/apadrinhamentos", apadrinhamentosRoutes)
+routes.use("/carrinhos", carrinhosRoutes)
+routes.use("/pedidos", pedidosRoutes)
+routes.use("/webhooks", webhooksRoutes)
+routes.use("/auth", authRoutes)
+routes.use("/admin", adminRoutes)
 
-// routes.use('/auth', authRoutes);
-// routes.use('/usuarios', authRoutes);
-// routes.use('/clientes', clienteRoutes);
-routes.use('/produtos', produtoRoutes);
-// routes.use('/orcamentos', orcamentoRoutes);
-routes.use('/pedidos', pedidosRoutes);
-routes.use('/itens', itensRoutes);
-
-export default routes;
+export default routes

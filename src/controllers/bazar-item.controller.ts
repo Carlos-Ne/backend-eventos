@@ -1,76 +1,63 @@
-import { NextFunction, Request, Response } from 'express';
-import { BazarItemService } from '../services/bazar-item.service';
-import { AppError } from '../utils/AppError';
+// CONTROLLER: Item do Bazar (só traduz HTTP <-> service).
+import { Request, Response } from "express"
+import { BazarItemService } from "../services/bazar-item.service"
+import { lerPaginacao } from "../utils/paginacao"
+import { lerId } from "../utils/validacao"
+import {
+  validarAtualizarBazarItem,
+  validarCriarBazarItem,
+  validarFiltrosBazarItem,
+} from "../validators/bazar-item.validator"
+
+type Query = Record<string, unknown>
 
 export class BazarItemController {
-  constructor(private readonly bazarItemService: BazarItemService) {}
+  constructor(private readonly service: BazarItemService) {}
 
-  criar = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    try {
-      const item = await this.bazarItemService.criar(req.body);
-      res.status(201).json(item);
-    } catch (error) {
-      next(error);
-    }
-  };
+  // ---------------- Cliente ----------------
+  listarPublicosDoEvento = async (req: Request, res: Response) => {
+    const q = req.query as Query
+    res.json(
+      await this.service.listarPublicosDoEvento(
+        lerId(req.params.eventoId, "eventoId"),
+        validarFiltrosBazarItem(q),
+        lerPaginacao(q, 12),
+      ),
+    )
+  }
 
-  listar = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    try {
-      const eventoId = req.query.evento_id ? Number(req.query.evento_id) : undefined;
-      const categoria = req.query.categoria ? String(req.query.categoria) : undefined;
-      const status = req.query.status ? String(req.query.status) : undefined;
+  buscarPublico = async (req: Request, res: Response) => {
+    res.json(await this.service.buscarPublico(lerId(req.params.id)))
+  }
 
-      const itens = await this.bazarItemService.listar({
-        evento_id: eventoId && !Number.isNaN(eventoId) ? eventoId : undefined,
-        categoria,
-        status,
-      });
+  // ---------------- Admin ----------------
+  listarDoEvento = async (req: Request, res: Response) => {
+    const q = req.query as Query
+    res.json(
+      await this.service.listarDoEvento(
+        lerId(req.params.eventoId, "eventoId"),
+        validarFiltrosBazarItem(q),
+        lerPaginacao(q),
+      ),
+    )
+  }
 
-      res.json(itens);
-    } catch (error) {
-      next(error);
-    }
-  };
+  buscar = async (req: Request, res: Response) => {
+    res.json(await this.service.buscar(lerId(req.params.id)))
+  }
 
-  buscarPorId = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    try {
-      const id = Number(req.params.id);
-      if (Number.isNaN(id)) {
-        throw new AppError('ID inválido.', 400);
-      }
+  criar = async (req: Request, res: Response) => {
+    res
+      .status(201)
+      .json(await this.service.criar(lerId(req.params.eventoId, "eventoId"), validarCriarBazarItem(req.body)))
+  }
 
-      const item = await this.bazarItemService.buscarPorId(id);
-      res.json(item);
-    } catch (error) {
-      next(error);
-    }
-  };
+  atualizar = async (req: Request, res: Response) => {
+    res.json(await this.service.atualizar(lerId(req.params.id), validarAtualizarBazarItem(req.body)))
+  }
 
-  atualizar = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    try {
-      const id = Number(req.params.id);
-      if (Number.isNaN(id)) {
-        throw new AppError('ID inválido.', 400);
-      }
-
-      const item = await this.bazarItemService.atualizar(id, req.body);
-      res.json(item);
-    } catch (error) {
-      next(error);
-    }
-  };
-
-  remover = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    try {
-      const id = Number(req.params.id);
-      if (Number.isNaN(id)) {
-        throw new AppError('ID inválido.', 400);
-      }
-
-      await this.bazarItemService.remover(id);
-      res.status(204).send();
-    } catch (error) {
-      next(error);
-    }
-  };
+  remover = async (req: Request, res: Response) => {
+    await this.service.remover(lerId(req.params.id))
+    res.status(204).send()
+  }
 }

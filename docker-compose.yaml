@@ -1,0 +1,91 @@
+# =====================================================================
+# Ambiente local do Módulo de Eventos
+# ---------------------------------------------------------------------
+#   docker compose up -d            -> banco (PostgreSQL 18) + Mailpit
+#   docker compose --profile api up -d --build
+#                                   -> + a API em container (porta 3002)
+#   docker compose --profile completo up -d --build
+#                                   -> + o frontend de teste (porta 3003),
+#                                      se a pasta ../frontend-eventos existir
+#
+# Mailpit é uma caixa de e-mail de TESTE: tudo que a API enviar aparece
+# em http://localhost:8025 (nada sai para a internet).
+# =====================================================================
+services:
+  eventos-db:
+    image: postgres:18-alpine
+    container_name: eventos-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: db_eventos
+      TZ: America/Fortaleza
+    ports:
+      - "5432:5432"
+    volumes:
+      # No PostgreSQL 18 o volume é montado em /var/lib/postgresql (mudou em relação ao 16/17).
+      - eventos_pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d db_eventos"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  eventos-mailpit:
+    image: axllent/mailpit:latest
+    container_name: eventos-mailpit
+    restart: unless-stopped
+    ports:
+      - "1025:1025" # SMTP (a API envia aqui)
+      - "8025:8025" # Caixa de entrada no navegador
+
+  eventos-api:
+    profiles: ["api", "completo"]
+    build: .
+    container_name: eventos-api
+    restart: unless-stopped
+    depends_on:
+      eventos-db:
+        condition: service_healthy
+    # Os ${...} vêm do seu .env (o mesmo do `npm run dev`); sem .env, vale o
+    # padrão depois do ":-", feito para TESTAR (login de teste e Pix simulado).
+    # Em produção: NODE_ENV=production, AUTH_MODO=core, PAGAMENTO_MODO=asaas e as chaves.
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      PORT: 3002
+      DATABASE_URL: postgresql://postgres:postgres@eventos-db:5432/db_eventos?schema=public
+      # Mesmo JWT_SECRET do core (backend-csds), com 32 caracteres ou mais.
+      JWT_SECRET: ${JWT_SECRET:-troque_este_segredo_compartilhado_com_o_core_123456}
+      AUTH_MODO: ${AUTH_MODO:-local}
+      CORE_API_URL: ${CORE_API_URL:-http://host.docker.internal:3000}
+      PAGAMENTO_MODO: ${PAGAMENTO_MODO:-simulado}
+      ASAAS_API_KEY: ${ASAAS_API_KEY:-}
+      ASAAS_BASE_URL: ${ASAAS_BASE_URL:-https://api-sandbox.asaas.com}
+      ASAAS_WEBHOOK_TOKEN: ${ASAAS_WEBHOOK_TOKEN:-}
+      EMAIL_MODO: smtp
+      SMTP_HOST: eventos-mailpit
+      SMTP_PORT: 1025
+      EMAIL_EQUIPE: ${EMAIL_EQUIPE:-equipe@casasaodomingossavio.org.br}
+      CORS_ORIGIN: http://localhost:3003
+      FRONTEND_URL: http://localhost:3003
+      API_PUBLIC_URL: http://localhost:3002
+    ports:
+      - "3002:3002"
+    volumes:
+      - eventos_uploads:/app/uploads
+
+  eventos-frontend:
+    profiles: ["completo"]
+    build:
+      context: ../frontend-eventos
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:3002
+    container_name: eventos-frontend
+    depends_on: [eventos-api]
+    ports:
+      - "3003:3003"
+
+volumes:
+  eventos_pgdata:
+  eventos_uploads:

@@ -1,93 +1,63 @@
-import express from 'express';
-import 'express-async-errors';
-import cors from 'cors';
-import swaggerUi from 'swagger-ui-express';
-import { swaggerDocument } from './config/swagger';
-import { routes } from './routes';
-import { errorMiddleware } from './middlewares/error.middleware';
+// =================================================================
+// APP — configura o Express (segurança, docs, arquivos e rotas)
+// -----------------------------------------------------------------
+// Separado do server.ts para os testes usarem o app sem abrir porta.
+// A ordem importa: segurança -> corpo JSON -> rotas -> 404 -> erros.
+// =================================================================
+import path from "node:path"
+import express from "express"
+import cors from "cors"
+import helmet from "helmet"
+import { env } from "./config/env"
+import { prisma } from "./config/database"
+import { criarRotaDocs } from "./config/api-docs"
+import { routes } from "./routes"
+import { errorMiddleware, rotaNaoEncontrada } from "./middlewares/error.middleware"
 
-export const app = express();
+export const app = express()
 
-// Configurações de Middlewares Globais
+// Atrás de proxy (Render, Nginx da VPS): pega o IP real para o limite de requisições.
+app.set("trust proxy", 1)
+
+// Swagger (fora de produção). Fica antes do helmet, cuja política de
+// segurança bloquearia os scripts da página do Swagger.
+if (!env.emProducao) {
+  app.use("/docs", criarRotaDocs())
+  app.get("/api-docs", (_req, res) => res.redirect("/docs"))
+}
+
+// crossOriginResourcePolicy "cross-origin": deixa o frontend (outra porta)
+// exibir as fotos de /uploads.
+app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }))
+app.use(cors({ origin: env.corsOrigins.length > 0 ? env.corsOrigins : false }))
+app.use(express.json({ limit: "100kb" }))
+
+// Fotos guardadas no próprio servidor (pasta uploads/).
 app.use(
-  cors({
-    origin: process.env.CORS_ORIGIN || '*',
-    methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
-  })
-);
+  "/uploads",
+  express.static(path.resolve(env.uploads.pasta), {
+    maxAge: "7d",
+    setHeaders: (res) => res.setHeader("X-Content-Type-Options", "nosniff"),
+  }),
+)
 
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+app.get("/", (_req, res) => {
+  res.json({ status: "Online", modulo: "Eventos", documentacao: env.emProducao ? null : "/docs" })
+})
 
-const swaggerOptions = {
-  customSiteTitle: 'EV - Eventos • API Docs',
-};
+// Confirma que a API está no ar E que o banco responde.
+app.get("/health", async (_req, res) => {
+  try {
+    await prisma.$queryRaw`SELECT 1`
+    res.json({ status: "Online", banco: "conectado", pagamento: env.pagamento.modo, email: env.email.modo })
+  } catch {
+    res.status(503).json({ status: "Offline", banco: "desconectado" })
+  }
+})
 
-// Prefixo de Produção na VPS
-const PROD_BASE = '/tecinfo/labs/api-eventos';
+// Rotas na raiz (igual ao core) e com o prefixo usado na VPS da cardev.
+app.use(routes)
+app.use("/tecinfo/labs/api-eventos", routes)
 
-// =================================================================
-// 📖 DOCUMENTAÇÃO SWAGGER UI
-// =================================================================
-// Rota de Produção: winnicius.com/tecinfo/labs/api-mr-construcao/docs
-app.use(
-  `${PROD_BASE}/docs`,
-  swaggerUi.serve,
-  swaggerUi.setup(swaggerDocument, swaggerOptions)
-);
-
-// Rota Local de Desenvolvimento: localhost:3000/api-docs ou /docs
-app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerDocument, swaggerOptions));
-app.use('/docs', (_req, res) => {
-  res.redirect('/api-docs');
-});
-
-// Redirecionamento amigável da raiz do subpath para a documentação
-app.get(PROD_BASE, (_req, res) => {
-  res.redirect(`${PROD_BASE}/docs`);
-});
-
-// =================================================================
-// 🚀 ENDPOINT INICIAL DA API (SERVER)
-// =================================================================
-const respostaInicialServidor = {
-  projeto: 'EV - eventos • API REST Comercial',
-  versao: '1.0.0',
-  descricao:
-    'API REST para gestão comercial, orçamentos, produtos e clientes adaptada ao design do front-end.',
-  documentacaoSwagger: `${PROD_BASE}/docs`,
-  statusEndpoint: `${PROD_BASE}/server/api/health`,
-  credenciaisPadrao: {
-    admin: 'admin@mrconstrucao.com.br / tecinfo2026',
-    vendedor: 'vendedor@mrconstrucao.com.br / tecinfo2026',
-  },
-};
-
-// Endereço inicial da API em Produção: winnicius.com/tecinfo/labs/api-mr-construcao/server
-app.get(`${PROD_BASE}/server`, (_req, res) => {
-  res.status(200).json(respostaInicialServidor);
-});
-
-// Rota raiz local amigável (Desenvolvimento)
-app.get('/', (_req, res) => {
-  res.status(200).json({
-    ...respostaInicialServidor,
-    documentacaoSwagger: '/api-docs',
-    statusEndpoint: '/api/health',
-  });
-});
-
-// =================================================================
-// 🛣️ MONTAGEM DAS ROTAS DA APLICAÇÃO
-// =================================================================
-// Rotas sob o prefixo de produção
-app.use(`${PROD_BASE}/server/api`, routes);
-app.use(`${PROD_BASE}/server`, routes);
-
-// Rotas locais (com ou sem prefixo /api)
-app.use('/api', routes);
-app.use('/', routes);
-
-// Middleware Centralizado de Tratamento de Erros (deve ser o último)
-app.use(errorMiddleware);
+app.use(rotaNaoEncontrada)
+app.use(errorMiddleware) // sempre por último

@@ -1,140 +1,73 @@
-import { Prisma, PrismaClient } from '@prisma/client';
+// =================================================================
+// CONTRATO do repositório de Pedido
+// -----------------------------------------------------------------
+// Criar e finalizar um pedido mexe em várias tabelas ao mesmo tempo
+// (pedido, itens, estoque, apadrinhamento, carrinho). Isso tem que
+// acontecer TUDO ou NADA, numa transação do banco. Por isso essas
+// operações ficam inteiras aqui, e o service só decide SE e QUANDO.
+// =================================================================
+import { FiltrosPedidoDTO } from "../dtos/pedido.dto"
 import {
-  AtualizarPagamentoPedidoDTO,
-  CriarPedidoDTO,
-  ListarPedidosFiltroDTO,
-} from '../dtos/pedido.dto';
-import { AppError } from '../utils/AppError';
+  FormaRetirada,
+  GatewayPagamento,
+  Pedido,
+  PedidoItem,
+  StatusDeDevolucao,
+  TipoPedido,
+} from "../models/pedido.model"
+import { Paginacao } from "../utils/paginacao"
 
-export class PedidoRepository {
-  constructor(private readonly prisma: PrismaClient) {}
+export interface NovoPedido {
+  tipo_pedido: TipoPedido
+  evento_id: number
+  apadrinhamento_pedido_id: number | null
+  nome_completo: string
+  email: string
+  telefone: string
+  cpf: string
+  forma_retirada: FormaRetirada
+  endereco_entrega: string | null
+  local_retirada: string | null
+  valor_total: number
+  gateway: GatewayPagamento
+  expira_em: Date
+  itens: Omit<PedidoItem, "id">[]
+  // Veio do carrinho? Os itens comprados saem dele.
+  carrinho_id: number | null
+}
 
-  async criarComItens(data: CriarPedidoDTO) {
-    return this.prisma.$transaction(async (tx) => {
-      const itemIds = [...new Set(data.itens.map((i) => i.item_id))];
+export interface CobrancaRegistrada {
+  gateway_cobranca_id: string
+  txid: string | null
+  codigo_pix: string
+  qr_code: string
+}
 
-      const itensBanco = await tx.bazarItem.findMany({
-        where: {
-          id: { in: itemIds },
-          evento_id: data.evento_id,
-        },
-      });
+export type ResultadoPagamentoAtrasado = "PAGO" | "SEM_ESTOQUE"
 
-      if (itensBanco.length !== itemIds.length) {
-        throw new AppError('Um ou mais itens não foram encontrados para este evento.', 400);
-      }
+export interface IPedidoRepository {
+  // Mesma transação: baixa o estoque (ou reserva o pedido escolar) e grava
+  // o pedido PENDENTE. Se faltar estoque, lança ConflitoError e nada é gravado.
+  criarComReserva(dados: NovoPedido): Promise<Pedido>
+  registrarCobranca(id: number, cobranca: CobrancaRegistrada): Promise<Pedido>
 
-      const mapaItens = new Map(itensBanco.map((item) => [item.id, item]));
+  // Tira o pedido de PENDENTE. PAGO marca o apadrinhamento como APADRINHADO;
+  // CANCELADO/EXPIRADO devolvem estoque e liberam o pedido escolar.
+  // Devolve null se o pedido já não estava PENDENTE (alguém chegou antes).
+  finalizar(id: number, para: "PAGO" | StatusDeDevolucao, agora: Date): Promise<Pedido | null>
 
-      let valorTotal = 0;
-      const itensParaCriar: Prisma.PedidoItemCreateWithoutPedidoInput[] = [];
+  // Pagamento que chegou DEPOIS de o pedido expirar: tenta reservar de novo.
+  reativarComoPago(id: number, agora: Date): Promise<ResultadoPagamentoAtrasado>
 
-      for (const itemSolicitado of data.itens) {
-        if (itemSolicitado.quantidade <= 0) {
-          throw new AppError(`Quantidade inválida para o item ${itemSolicitado.item_id}.`, 400);
-        }
+  marcarEstornado(id: number): Promise<Pedido | null>
+  marcarRetirado(id: number, agora: Date): Promise<Pedido | null>
+  anotar(id: number, observacao: string): Promise<void>
 
-        const itemDb = mapaItens.get(itemSolicitado.item_id)!;
-
-        if (itemDb.quantidade_disponivel < itemSolicitado.quantidade) {
-          throw new AppError(`Estoque insuficiente para "${itemDb.nome}".`, 409);
-        }
-
-        valorTotal += itemDb.preco * itemSolicitado.quantidade;
-
-        itensParaCriar.push({
-          item_id: itemDb.id,
-          nome_item_snapshot: itemDb.nome,
-          quantidade: itemSolicitado.quantidade,
-          preco_unitario: itemDb.preco,
-        });
-
-        await tx.bazarItem.update({
-          where: { id: itemDb.id },
-          data: {
-            quantidade_disponivel: {
-              decrement: itemSolicitado.quantidade,
-            },
-          },
-        });
-      }
-
-      return tx.pedido.create({
-        data: {
-          tipo_pedido: data.tipo_pedido,
-          evento_id: data.evento_id,
-          apadrinhamento_pedido_id: data.apadrinhamento_pedido_id ?? null,
-          nome_completo: data.nome_completo,
-          email: data.email,
-          telefone: data.telefone,
-          forma_retirada: data.forma_retirada,
-          endereco_entrega: data.endereco_entrega ?? null,
-          local_retirada: data.local_retirada ?? null,
-          valor_total: valorTotal,
-          status_pagamento: 'PENDENTE',
-          itens: {
-            create: itensParaCriar,
-          },
-        },
-        include: {
-          itens: true,
-          evento: true,
-          apadrinhamento_pedido: true,
-        },
-      });
-    });
-  }
-
-  async listar(filtros: ListarPedidosFiltroDTO = {}) {
-    const where: Prisma.PedidoWhereInput = {};
-
-    if (filtros.evento_id !== undefined) {
-      where.evento_id = filtros.evento_id;
-    }
-    if (filtros.status_pagamento) {
-      where.status_pagamento = filtros.status_pagamento;
-    }
-    if (filtros.email) {
-      where.email = { contains: filtros.email, mode: 'insensitive' };
-    }
-
-    return this.prisma.pedido.findMany({
-      where,
-      include: {
-        itens: true,
-        evento: {
-          select: { id: true, nome_evento: true, tipo_evento: true },
-        },
-      },
-      orderBy: { criado_em: 'desc' },
-    });
-  }
-
-  async buscarPorId(id: number) {
-    return this.prisma.pedido.findUnique({
-      where: { id },
-      include: {
-        itens: true,
-        evento: true,
-        apadrinhamento_pedido: true,
-      },
-    });
-  }
-
-  async atualizarPagamento(id: number, data: AtualizarPagamentoPedidoDTO) {
-    return this.prisma.pedido.update({
-      where: { id },
-      data: {
-        status_pagamento: data.status_pagamento,
-        txid: data.txid,
-        codigo_pix: data.codigo_pix,
-        qr_code: data.qr_code,
-        expira_em: data.expira_em ? new Date(data.expira_em) : undefined,
-        data_pagamento: data.data_pagamento ? new Date(data.data_pagamento) : undefined,
-      },
-      include: {
-        itens: true,
-      },
-    });
-  }
+  buscarPorId(id: number): Promise<Pedido | null>
+  buscarPorToken(token: string): Promise<Pedido | null>
+  buscarPorCobranca(gateway_cobranca_id: string): Promise<Pedido | null>
+  buscarPagoDoApadrinhamento(apadrinhamento_pedido_id: number): Promise<Pedido | null>
+  listarPaginado(filtros: FiltrosPedidoDTO, paginacao: Paginacao): Promise<{ itens: Pedido[]; total: number }>
+  listarIdsPendentesVencidos(agora: Date): Promise<number[]>
+  listarIdsPendentesDoEvento(evento_id: number): Promise<number[]>
 }

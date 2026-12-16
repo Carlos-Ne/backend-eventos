@@ -1,7 +1,10 @@
 node_modules
 dist
+coverage
 .env
 .git
-*.tar.gz
+uploads/*
+!uploads/seed
+storage
 *.log
-deploy.ps1
+tests

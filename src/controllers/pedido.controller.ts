@@ -1,64 +1,59 @@
-import { NextFunction, Request, Response } from 'express';
-import { PedidoService } from '../services/pedido.service';
-import { AppError } from '../utils/AppError';
+// CONTROLLER: Pedido (cliente e admin).
+import { Request, Response } from "express"
+import { PedidoService } from "../services/pedido.service"
+import { lerPaginacao } from "../utils/paginacao"
+import { lerId, lerToken } from "../utils/validacao"
+import { validarCriarPedido, validarFiltrosPedido } from "../validators/pedido.validator"
+
+type Query = Record<string, unknown>
 
 export class PedidoController {
-  constructor(private readonly pedidoService: PedidoService) {}
+  constructor(private readonly service: PedidoService) {}
 
-  criar = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    try {
-      const pedido = await this.pedidoService.criar(req.body);
-      res.status(201).json(pedido);
-    } catch (error) {
-      next(error);
-    }
-  };
+  // ---------------- Cliente ----------------
+  criar = async (req: Request, res: Response) => {
+    res.status(201).json(await this.service.criar(validarCriarPedido(req.body)))
+  }
 
-  listar = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    try {
-      const eventoId = req.query.evento_id ? Number(req.query.evento_id) : undefined;
-      const statusPagamento = req.query.status_pagamento
-        ? String(req.query.status_pagamento)
-        : undefined;
-      const email = req.query.email ? String(req.query.email) : undefined;
+  buscarPublico = async (req: Request, res: Response) => {
+    res.json(await this.service.buscarPublico(lerToken(req.params.token)))
+  }
 
-      const pedidos = await this.pedidoService.listar({
-        evento_id: eventoId && !Number.isNaN(eventoId) ? eventoId : undefined,
-        status_pagamento: statusPagamento,
-        email,
-      });
+  verificarPagamento = async (req: Request, res: Response) => {
+    res.json(await this.service.verificarPagamento(lerToken(req.params.token)))
+  }
 
-      res.json(pedidos);
-    } catch (error) {
-      next(error);
-    }
-  };
+  simularPagamento = async (req: Request, res: Response) => {
+    res.json(await this.service.simularPagamento(lerToken(req.params.token)))
+  }
 
-  buscarPorId = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    try {
-      const id = Number(req.params.id);
-      if (Number.isNaN(id)) {
-        throw new AppError('ID inválido.', 400);
-      }
+  // ---------------- Admin ----------------
+  listar = async (req: Request, res: Response) => {
+    const q = req.query as Query
+    res.json(await this.service.listar(validarFiltrosPedido(q), lerPaginacao(q)))
+  }
 
-      const pedido = await this.pedidoService.buscarPorId(id);
-      res.json(pedido);
-    } catch (error) {
-      next(error);
-    }
-  };
+  buscar = async (req: Request, res: Response) => {
+    res.json(await this.service.buscarAdmin(lerId(req.params.id)))
+  }
 
-  atualizarPagamento = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    try {
-      const id = Number(req.params.id);
-      if (Number.isNaN(id)) {
-        throw new AppError('ID inválido.', 400);
-      }
+  sincronizar = async (req: Request, res: Response) => {
+    res.json(await this.service.sincronizar(lerId(req.params.id)))
+  }
 
-      const pedido = await this.pedidoService.atualizarPagamento(id, req.body);
-      res.json(pedido);
-    } catch (error) {
-      next(error);
-    }
-  };
+  confirmarManualmente = async (req: Request, res: Response) => {
+    res.json(await this.service.confirmarManualmente(lerId(req.params.id)))
+  }
+
+  cancelar = async (req: Request, res: Response) => {
+    res.json(await this.service.cancelar(lerId(req.params.id)))
+  }
+
+  marcarRetirado = async (req: Request, res: Response) => {
+    res.json(await this.service.marcarRetirado(lerId(req.params.id)))
+  }
+
+  reenviarConfirmacao = async (req: Request, res: Response) => {
+    res.status(202).json(await this.service.reenviarConfirmacao(lerId(req.params.id)))
+  }
 }

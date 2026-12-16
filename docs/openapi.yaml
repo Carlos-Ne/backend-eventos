@@ -1,0 +1,1345 @@
+openapi: 3.1.0
+info:
+  title: API do Módulo de Eventos — Casa São Domingos Sávio
+  version: 1.0.0
+  description: |
+    Contrato da API do **Módulo de Eventos** (Equipe 2): Bazar beneficente e Campanhas de Apadrinhamento Escolar,
+    com Pix dinâmico (Asaas) e envio de e-mail com a forma e o local de retirada.
+
+    **Convenções (iguais às do core `backend-csds`):**
+    - Erros: sempre `{ "status": "error", "message": "..." }` em português, pronto para exibir.
+    - Paginação: `?page=1&limit=20` (máximo 100) → `{ "data": [], "meta": { page, limit, total, totalPages } }`.
+    - Dinheiro: sempre **inteiro em centavos** (`1500` = R$ 15,00).
+    - Datas: entrada `AAAA-MM-DD` (fuso `America/Fortaleza`; `data_fim` vale até 23:59:59) ou ISO 8601.
+      Saída em ISO 8601 (UTC).
+    - Nomes dos campos em `snake_case`, iguais às colunas do banco.
+
+    **Autenticação:** as rotas `/admin` exigem `Authorization: Bearer <token>` emitido pelo login do core
+    (`POST /auth/login` do backend-csds). Perfis aceitos: `ADMIN` e `COORDENADOR` (`x-perfis`).
+    Em desenvolvimento (`AUTH_MODO=local`) gere um token de teste em `POST /auth/dev-token`.
+
+    **Público x privado:** carrinho e pedido são identificados por um `token` (UUID) e nunca pelo id,
+    para ninguém adivinhar o pedido de outra pessoa. As rotas públicas não devolvem CPF, e-mail ou telefone,
+    nem qualquer dado que identifique a criança no apadrinhamento (LGPD).
+servers:
+  - url: http://localhost:3002
+    description: Desenvolvimento local
+tags:
+  - name: Cliente • Eventos
+    description: Vitrine pública dos eventos abertos.
+  - name: Cliente • Carrinho
+    description: Carrinho do bazar (sem login, identificado por token).
+  - name: Cliente • Pedidos
+    description: Compra no bazar ou apadrinhamento, pagos com Pix.
+  - name: Admin • Eventos
+    description: Criação por etapas (tipo, dados, conteúdo, publicar) e ciclo de vida.
+  - name: Admin • Itens do bazar
+    description: Produtos doados à venda no bazar.
+  - name: Admin • Apadrinhamento
+    description: Pedidos escolares das crianças (sem dados pessoais).
+  - name: Admin • Imagens
+    description: Upload de fotos (guardadas no próprio servidor).
+  - name: Admin • Pedidos
+    description: Acompanhamento de pagamentos, retirada e e-mails.
+  - name: Integração
+    description: Webhook do Asaas e autenticação de desenvolvimento.
+  - name: Sistema
+    description: Situação da API.
+
+paths:
+  # ================================================================ Sistema
+  /health:
+    get:
+      tags: [Sistema]
+      operationId: saude
+      summary: API e banco no ar
+      security: []
+      responses:
+        "200":
+          description: Tudo funcionando.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, examples: [Online] }
+                  banco: { type: string, examples: [conectado] }
+                  pagamento: { type: string, enum: [simulado, asaas] }
+                  email: { type: string, enum: [arquivo, smtp] }
+        "503":
+          description: Banco fora do ar.
+
+  # ================================================================ Cliente • Eventos
+  /eventos:
+    get:
+      tags: [Cliente • Eventos]
+      operationId: listarEventosPublicos
+      summary: Eventos abertos (tela inicial do cliente)
+      description: Só eventos PUBLICADOS na situação AGENDADO ou ABERTO, com o resumo para os cards.
+      security: []
+      parameters:
+        - { name: tipo_evento, in: query, schema: { $ref: "#/components/schemas/TipoEvento" } }
+      responses:
+        "200":
+          description: Lista de eventos.
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/Evento" } }
+        "400": { $ref: "#/components/responses/Validacao" }
+
+  /eventos/{id}:
+    get:
+      tags: [Cliente • Eventos]
+      operationId: buscarEventoPublico
+      summary: Detalhe de um evento publicado
+      security: []
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200": { description: Evento., content: { application/json: { schema: { $ref: "#/components/schemas/Evento" } } } }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+
+  /eventos/{eventoId}/itens:
+    get:
+      tags: [Cliente • Eventos]
+      operationId: listarItensDoBazar
+      summary: Vitrine do bazar (filtros, busca, ordenação e páginas)
+      description: Só itens DISPONÍVEIS. `categoria` e `qualidade` aceitam vários valores separados por vírgula.
+      security: []
+      parameters:
+        - { $ref: "#/components/parameters/EventoId" }
+        - { name: categoria, in: query, schema: { type: string }, example: "ROUPA_INFANTIL,CALCADOS" }
+        - { name: qualidade, in: query, schema: { type: string }, example: "NOVO,BOM_ESTADO" }
+        - { name: busca, in: query, schema: { type: string, maxLength: 60 }, description: Nome ou descrição. }
+        - { name: preco_min, in: query, schema: { type: integer, minimum: 0 }, description: Em centavos. }
+        - { name: preco_max, in: query, schema: { type: integer, minimum: 0 }, description: Em centavos. }
+        - { name: ordenar, in: query, schema: { $ref: "#/components/schemas/OrdenacaoItem" } }
+        - { $ref: "#/components/parameters/Page" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: Página de itens.
+          content: { application/json: { schema: { $ref: "#/components/schemas/PaginaBazarItem" } } }
+        "400": { $ref: "#/components/responses/Validacao" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+
+  /eventos/{eventoId}/apadrinhamentos:
+    get:
+      tags: [Cliente • Eventos]
+      operationId: listarApadrinhamentosPublicos
+      summary: Pedidos escolares do evento (abas Disponíveis / Já apadrinhados)
+      security: []
+      parameters:
+        - { $ref: "#/components/parameters/EventoId" }
+        - { name: situacao, in: query, schema: { type: string, enum: [disponiveis, apadrinhados], default: disponiveis } }
+        - { name: busca, in: query, schema: { type: string, maxLength: 40 }, description: "Código (AP-001) ou tag (#desenho)." }
+        - { $ref: "#/components/parameters/Page" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: Página de pedidos escolares (sem dados da criança).
+          content: { application/json: { schema: { $ref: "#/components/schemas/PaginaApadrinhamentoPublico" } } }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+
+  /itens/{id}:
+    get:
+      tags: [Cliente • Eventos]
+      operationId: buscarItemPublico
+      summary: Anúncio do item (carrossel de fotos)
+      security: []
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200": { description: Item., content: { application/json: { schema: { $ref: "#/components/schemas/BazarItem" } } } }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+
+  /apadrinhamentos/{id}:
+    get:
+      tags: [Cliente • Eventos]
+      operationId: buscarApadrinhamentoPublico
+      summary: Detalhe do pedido escolar
+      security: []
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200":
+          description: Pedido escolar (sem dados da criança).
+          content: { application/json: { schema: { $ref: "#/components/schemas/ApadrinhamentoPublico" } } }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+
+  # ================================================================ Cliente • Carrinho
+  /carrinhos:
+    post:
+      tags: [Cliente • Carrinho]
+      operationId: criarCarrinho
+      summary: Cria um carrinho vazio
+      description: "O frontend guarda o `token` (ex.: localStorage) e usa nas próximas chamadas."
+      security: []
+      responses:
+        "201": { $ref: "#/components/responses/Carrinho" }
+        "429": { $ref: "#/components/responses/MuitasTentativas" }
+
+  /carrinhos/{token}:
+    get:
+      tags: [Cliente • Carrinho]
+      operationId: buscarCarrinho
+      summary: Carrinho com total dinâmico e avisos
+      security: []
+      parameters: [{ $ref: "#/components/parameters/Token" }]
+      responses:
+        "200": { $ref: "#/components/responses/Carrinho" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+
+  /carrinhos/{token}/itens:
+    post:
+      tags: [Cliente • Carrinho]
+      operationId: adicionarItemAoCarrinho
+      summary: Adiciona item (soma se já existir)
+      description: Só itens disponíveis de evento aberto; um evento por carrinho; nunca passa do estoque.
+      security: []
+      parameters: [{ $ref: "#/components/parameters/Token" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [item_id]
+              properties:
+                item_id: { type: integer, minimum: 1 }
+                quantidade: { type: integer, minimum: 1, maximum: 99, default: 1 }
+      responses:
+        "201": { $ref: "#/components/responses/Carrinho" }
+        "400": { $ref: "#/components/responses/Validacao" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+        "422": { $ref: "#/components/responses/RegraNegocio" }
+
+  /carrinhos/{token}/itens/{itemCarrinhoId}:
+    patch:
+      tags: [Cliente • Carrinho]
+      operationId: atualizarItemDoCarrinho
+      summary: Muda a quantidade ou o checkbox
+      security: []
+      parameters: [{ $ref: "#/components/parameters/Token" }, { $ref: "#/components/parameters/ItemCarrinhoId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                quantidade: { type: integer, minimum: 1, maximum: 99 }
+                selecionado: { type: boolean }
+      responses:
+        "200": { $ref: "#/components/responses/Carrinho" }
+        "400": { $ref: "#/components/responses/Validacao" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+        "422": { $ref: "#/components/responses/RegraNegocio" }
+    delete:
+      tags: [Cliente • Carrinho]
+      operationId: removerItemDoCarrinho
+      summary: Remove um item do carrinho
+      security: []
+      parameters: [{ $ref: "#/components/parameters/Token" }, { $ref: "#/components/parameters/ItemCarrinhoId" }]
+      responses:
+        "200": { $ref: "#/components/responses/Carrinho" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+
+  /carrinhos/{token}/selecao:
+    patch:
+      tags: [Cliente • Carrinho]
+      operationId: marcarTodosDoCarrinho
+      summary: Checkbox "Selecionar todos"
+      security: []
+      parameters: [{ $ref: "#/components/parameters/Token" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [selecionado], properties: { selecionado: { type: boolean } } }
+      responses:
+        "200": { $ref: "#/components/responses/Carrinho" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+
+  /carrinhos/{token}/selecionados:
+    delete:
+      tags: [Cliente • Carrinho]
+      operationId: removerSelecionadosDoCarrinho
+      summary: Botão "Remover selecionados"
+      security: []
+      parameters: [{ $ref: "#/components/parameters/Token" }]
+      responses:
+        "200": { $ref: "#/components/responses/Carrinho" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+
+  # ================================================================ Cliente • Pedidos
+  /pedidos:
+    post:
+      tags: [Cliente • Pedidos]
+      operationId: criarPedido
+      summary: Cria o pedido e gera o Pix dinâmico
+      description: |
+        - **BAZAR**: envie `itens` ("Comprar agora") **ou** `carrinho_token` (finaliza os itens marcados).
+        - **APADRINHAMENTO**: envie `apadrinhamento_pedido_id`. O padrinho paga o valor e a Casa compra o material.
+        - O `valor_total` é calculado pelo servidor. Por enquanto só `RETIRADA_LOCAL`.
+        - O estoque (ou o pedido escolar) fica reservado até o Pix vencer (`expira_em`, padrão 30 min).
+        - Um e-mail com o Pix é enviado; após o pagamento, outro com o local e a forma de retirada.
+      security: []
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/CriarPedido" } } }
+      responses:
+        "201": { $ref: "#/components/responses/PedidoPublico" }
+        "400": { $ref: "#/components/responses/Validacao" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+        "409": { $ref: "#/components/responses/Conflito" }
+        "422": { $ref: "#/components/responses/RegraNegocio" }
+        "429": { $ref: "#/components/responses/MuitasTentativas" }
+        "502": { $ref: "#/components/responses/ServicoExterno" }
+
+  /pedidos/{token}:
+    get:
+      tags: [Cliente • Pedidos]
+      operationId: buscarPedidoPublico
+      summary: Tela de pagamento / confirmação
+      description: A tela de pagamento consulta esta rota até ver `PAGO`. Pedido vencido é expirado na hora.
+      security: []
+      parameters: [{ $ref: "#/components/parameters/Token" }]
+      responses:
+        "200": { $ref: "#/components/responses/PedidoPublico" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+
+  /pedidos/{token}/verificar-pagamento:
+    post:
+      tags: [Cliente • Pedidos]
+      operationId: verificarPagamento
+      summary: Botão "Já paguei, verificar"
+      description: Consulta o gateway na hora (útil quando o webhook não alcança a API, como no computador local).
+      security: []
+      parameters: [{ $ref: "#/components/parameters/Token" }]
+      responses:
+        "200": { $ref: "#/components/responses/PedidoPublico" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+        "502": { $ref: "#/components/responses/ServicoExterno" }
+
+  /pedidos/{token}/simular-pagamento:
+    post:
+      tags: [Cliente • Pedidos]
+      operationId: simularPagamento
+      summary: Simula o pagamento (só em teste)
+      description: Disponível quando `pode_simular_pagamento` é `true` (gateway SIMULADO ou sandbox do Asaas).
+      security: []
+      parameters: [{ $ref: "#/components/parameters/Token" }]
+      responses:
+        "200": { $ref: "#/components/responses/PedidoPublico" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+        "422": { $ref: "#/components/responses/RegraNegocio" }
+
+  # ================================================================ Integração
+  /webhooks/asaas:
+    post:
+      tags: [Integração]
+      operationId: webhookAsaas
+      summary: Avisos de pagamento do Asaas
+      description: |
+        Cadastre no painel do Asaas a URL `<API_PUBLIC_URL>/webhooks/asaas` com um token de autenticação igual ao
+        `ASAAS_WEBHOOK_TOKEN`. Eventos tratados: `PAYMENT_RECEIVED`/`PAYMENT_CONFIRMED` (pago),
+        `PAYMENT_REFUNDED` (estorno) e `PAYMENT_DELETED` (cancelado). Os demais são ignorados com 200.
+      security: [{ asaasWebhook: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [event]
+              properties:
+                id: { type: string }
+                event: { type: string, examples: [PAYMENT_RECEIVED] }
+                payment: { type: object, properties: { id: { type: string, examples: [pay_080225913252] } } }
+      responses:
+        "200":
+          description: Recebido.
+          content:
+            application/json:
+              schema: { type: object, properties: { processado: { type: boolean }, motivo: { type: string } } }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+
+  /auth/modo:
+    get:
+      tags: [Integração]
+      operationId: modoDeAutenticacao
+      summary: Modo de login (core ou local)
+      security: []
+      responses:
+        "200":
+          description: Modo.
+          content: { application/json: { schema: { type: object, properties: { modo: { type: string, enum: [core, local] } } } } }
+
+  /auth/dev-token:
+    post:
+      tags: [Integração]
+      operationId: gerarTokenDeTeste
+      summary: Gera um token de TESTE (só AUTH_MODO=local)
+      security: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                perfil: { $ref: "#/components/schemas/Perfil" }
+                nome: { type: string, maxLength: 60 }
+      responses:
+        "201":
+          description: Token válido por 8 horas.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: { type: string }
+                  perfil: { $ref: "#/components/schemas/Perfil" }
+                  nome: { type: string }
+                  expira_em_horas: { type: integer }
+        "422": { $ref: "#/components/responses/RegraNegocio" }
+
+  /auth/eu:
+    get:
+      tags: [Integração]
+      operationId: usuarioAtual
+      summary: Quem está autenticado
+      responses:
+        "200":
+          description: Usuário.
+          content: { application/json: { schema: { $ref: "#/components/schemas/UsuarioAutenticado" } } }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+
+  # ================================================================ Admin • Eventos
+  /admin/eventos:
+    get:
+      tags: [Admin • Eventos]
+      operationId: listarEventos
+      summary: Todos os eventos (filtros "Todos / Bazar / Apadrinhamento")
+      x-perfis: [ADMIN, COORDENADOR]
+      parameters:
+        - { name: tipo_evento, in: query, schema: { $ref: "#/components/schemas/TipoEvento" } }
+        - { name: status_evento, in: query, schema: { $ref: "#/components/schemas/StatusEvento" } }
+      responses:
+        "200": { description: Eventos., content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Evento" } } } } }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+        "403": { $ref: "#/components/responses/SemPermissao" }
+    post:
+      tags: [Admin • Eventos]
+      operationId: criarEvento
+      summary: Etapas 1 e 2 — cria o evento como RASCUNHO
+      x-perfis: [ADMIN, COORDENADOR]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/CriarEvento" } } }
+      responses:
+        "201": { description: Criado., content: { application/json: { schema: { $ref: "#/components/schemas/Evento" } } } }
+        "400": { $ref: "#/components/responses/Validacao" }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+        "403": { $ref: "#/components/responses/SemPermissao" }
+        "422": { $ref: "#/components/responses/RegraNegocio" }
+
+  /admin/eventos/{id}:
+    get:
+      tags: [Admin • Eventos]
+      operationId: buscarEvento
+      summary: Detalhe (qualquer status)
+      x-perfis: [ADMIN, COORDENADOR]
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200": { description: Evento., content: { application/json: { schema: { $ref: "#/components/schemas/Evento" } } } }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+        "403": { $ref: "#/components/responses/SemPermissao" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+    patch:
+      tags: [Admin • Eventos]
+      operationId: atualizarEvento
+      summary: Altera os dados (RASCUNHO ou PUBLICADO)
+      description: "`tipo_evento` não muda; `status_evento` só pelas rotas /publicar, /encerrar e /cancelar."
+      x-perfis: [ADMIN, COORDENADOR]
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/AtualizarEvento" } } }
+      responses:
+        "200": { description: Atualizado., content: { application/json: { schema: { $ref: "#/components/schemas/Evento" } } } }
+        "400": { $ref: "#/components/responses/Validacao" }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+        "403": { $ref: "#/components/responses/SemPermissao" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+        "422": { $ref: "#/components/responses/RegraNegocio" }
+    delete:
+      tags: [Admin • Eventos]
+      operationId: excluirEvento
+      summary: Exclui (só RASCUNHO, com o conteúdo)
+      x-perfis: [ADMIN, COORDENADOR]
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "204": { description: Excluído. }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+        "403": { $ref: "#/components/responses/SemPermissao" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+        "422": { $ref: "#/components/responses/RegraNegocio" }
+
+  /admin/eventos/{id}/revisao:
+    get:
+      tags: [Admin • Eventos]
+      operationId: revisarEvento
+      summary: Etapa 4 — checklist para publicar
+      x-perfis: [ADMIN, COORDENADOR]
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200": { description: Checklist., content: { application/json: { schema: { $ref: "#/components/schemas/RevisaoPublicacao" } } } }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+        "403": { $ref: "#/components/responses/SemPermissao" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+
+  /admin/eventos/{id}/publicar:
+    patch:
+      tags: [Admin • Eventos]
+      operationId: publicarEvento
+      summary: RASCUNHO → PUBLICADO
+      description: Exige prazo válido; BAZAR com ≥ 1 item disponível e local de retirada; APADRINHAMENTO com ≥ 1 pedido escolar.
+      x-perfis: [ADMIN, COORDENADOR]
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200": { description: Publicado., content: { application/json: { schema: { $ref: "#/components/schemas/Evento" } } } }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+        "403": { $ref: "#/components/responses/SemPermissao" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+        "422": { $ref: "#/components/responses/RegraNegocio" }
+
+  /admin/eventos/{id}/encerrar:
+    patch:
+      tags: [Admin • Eventos]
+      operationId: encerrarEvento
+      summary: PUBLICADO → ENCERRADO
+      x-perfis: [ADMIN, COORDENADOR]
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200": { description: Encerrado., content: { application/json: { schema: { $ref: "#/components/schemas/Evento" } } } }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+        "403": { $ref: "#/components/responses/SemPermissao" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+        "422": { $ref: "#/components/responses/RegraNegocio" }
+
+  /admin/eventos/{id}/cancelar:
+    patch:
+      tags: [Admin • Eventos]
+      operationId: cancelarEvento
+      summary: Cancela o evento e os pedidos pendentes
+      x-perfis: [ADMIN, COORDENADOR]
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200":
+          description: Cancelado.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  evento: { $ref: "#/components/schemas/Evento" }
+                  pedidos_cancelados: { type: integer }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+        "403": { $ref: "#/components/responses/SemPermissao" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+        "422": { $ref: "#/components/responses/RegraNegocio" }
+
+  # ================================================================ Admin • Itens
+  /admin/eventos/{eventoId}/itens:
+    get:
+      tags: [Admin • Itens do bazar]
+      operationId: listarItensDoEvento
+      summary: Produtos do bazar (todos os status)
+      x-perfis: [ADMIN, COORDENADOR]
+      parameters:
+        - { $ref: "#/components/parameters/EventoId" }
+        - { name: status, in: query, schema: { type: string }, example: "DISPONIVEL,ESGOTADO" }
+        - { name: categoria, in: query, schema: { type: string } }
+        - { name: busca, in: query, schema: { type: string } }
+        - { name: ordenar, in: query, schema: { $ref: "#/components/schemas/OrdenacaoItem" } }
+        - { $ref: "#/components/parameters/Page" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200": { description: Página., content: { application/json: { schema: { $ref: "#/components/schemas/PaginaBazarItem" } } } }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+        "403": { $ref: "#/components/responses/SemPermissao" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+    post:
+      tags: [Admin • Itens do bazar]
+      operationId: cadastrarItem
+      summary: Etapa 3 — cadastra um produto doado
+      x-perfis: [ADMIN, COORDENADOR]
+      parameters: [{ $ref: "#/components/parameters/EventoId" }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/CriarBazarItem" } } }
+      responses:
+        "201": { description: Criado., content: { application/json: { schema: { $ref: "#/components/schemas/BazarItem" } } } }
+        "400": { $ref: "#/components/responses/Validacao" }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+        "403": { $ref: "#/components/responses/SemPermissao" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+        "422": { $ref: "#/components/responses/RegraNegocio" }
+
+  /admin/itens/{id}:
+    get:
+      tags: [Admin • Itens do bazar]
+      operationId: buscarItem
+      summary: Detalhe do produto
+      x-perfis: [ADMIN, COORDENADOR]
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200": { description: Item., content: { application/json: { schema: { $ref: "#/components/schemas/BazarItem" } } } }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+        "403": { $ref: "#/components/responses/SemPermissao" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+    patch:
+      tags: [Admin • Itens do bazar]
+      operationId: atualizarItem
+      summary: Altera o produto
+      description: "`status` aceita só DISPONIVEL ou INATIVO (ESGOTADO é automático). `imagem_ids` substitui as fotos."
+      x-perfis: [ADMIN, COORDENADOR]
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/AtualizarBazarItem" } } }
+      responses:
+        "200": { description: Atualizado., content: { application/json: { schema: { $ref: "#/components/schemas/BazarItem" } } } }
+        "400": { $ref: "#/components/responses/Validacao" }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+        "403": { $ref: "#/components/responses/SemPermissao" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+        "422": { $ref: "#/components/responses/RegraNegocio" }
+    delete:
+      tags: [Admin • Itens do bazar]
+      operationId: excluirItem
+      summary: Exclui (só se nunca foi vendido)
+      x-perfis: [ADMIN, COORDENADOR]
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "204": { description: Excluído. }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+        "403": { $ref: "#/components/responses/SemPermissao" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+        "409": { $ref: "#/components/responses/Conflito" }
+
+  # ================================================================ Admin • Apadrinhamento
+  /admin/eventos/{eventoId}/apadrinhamentos:
+    get:
+      tags: [Admin • Apadrinhamento]
+      operationId: listarApadrinhamentosDoEvento
+      summary: Pedidos escolares (todos os status)
+      x-perfis: [ADMIN, COORDENADOR]
+      parameters:
+        - { $ref: "#/components/parameters/EventoId" }
+        - { name: status, in: query, schema: { type: string }, example: "DISPONIVEL,RESERVADO" }
+        - { name: busca, in: query, schema: { type: string } }
+        - { $ref: "#/components/parameters/Page" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200": { description: Página., content: { application/json: { schema: { $ref: "#/components/schemas/PaginaApadrinhamento" } } } }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+        "403": { $ref: "#/components/responses/SemPermissao" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+    post:
+      tags: [Admin • Apadrinhamento]
+      operationId: cadastrarApadrinhamento
+      summary: Etapa 3 — cadastra um pedido escolar (código automático)
+      description: Campos que identificam a criança (nome, foto, idade, sexo, escola) são recusados.
+      x-perfis: [ADMIN, COORDENADOR]
+      parameters: [{ $ref: "#/components/parameters/EventoId" }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/CriarApadrinhamento" } } }
+      responses:
+        "201": { description: Criado., content: { application/json: { schema: { $ref: "#/components/schemas/Apadrinhamento" } } } }
+        "400": { $ref: "#/components/responses/Validacao" }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+        "403": { $ref: "#/components/responses/SemPermissao" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+        "422": { $ref: "#/components/responses/RegraNegocio" }
+
+  /admin/apadrinhamentos/{id}:
+    get:
+      tags: [Admin • Apadrinhamento]
+      operationId: buscarApadrinhamento
+      summary: Detalhe (inclui o vínculo interno com o core)
+      x-perfis: [ADMIN, COORDENADOR]
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200": { description: Pedido escolar., content: { application/json: { schema: { $ref: "#/components/schemas/Apadrinhamento" } } } }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+        "403": { $ref: "#/components/responses/SemPermissao" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+    patch:
+      tags: [Admin • Apadrinhamento]
+      operationId: atualizarApadrinhamento
+      summary: Altera (só enquanto DISPONIVEL)
+      x-perfis: [ADMIN, COORDENADOR]
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/AtualizarApadrinhamento" } } }
+      responses:
+        "200": { description: Atualizado., content: { application/json: { schema: { $ref: "#/components/schemas/Apadrinhamento" } } } }
+        "400": { $ref: "#/components/responses/Validacao" }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+        "403": { $ref: "#/components/responses/SemPermissao" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+        "422": { $ref: "#/components/responses/RegraNegocio" }
+    delete:
+      tags: [Admin • Apadrinhamento]
+      operationId: excluirApadrinhamento
+      summary: Exclui (só se nunca teve pagamento iniciado)
+      x-perfis: [ADMIN, COORDENADOR]
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "204": { description: Excluído. }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+        "403": { $ref: "#/components/responses/SemPermissao" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+        "409": { $ref: "#/components/responses/Conflito" }
+
+  /admin/apadrinhamentos/{id}/entregar:
+    patch:
+      tags: [Admin • Apadrinhamento]
+      operationId: entregarApadrinhamento
+      summary: APADRINHADO → ENTREGUE (o padrinho recebe e-mail)
+      x-perfis: [ADMIN, COORDENADOR]
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200": { description: Entregue., content: { application/json: { schema: { $ref: "#/components/schemas/Apadrinhamento" } } } }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+        "403": { $ref: "#/components/responses/SemPermissao" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+        "422": { $ref: "#/components/responses/RegraNegocio" }
+
+  /admin/apadrinhamentos/{id}/cancelar:
+    patch:
+      tags: [Admin • Apadrinhamento]
+      operationId: cancelarApadrinhamento
+      summary: DISPONIVEL → CANCELADO
+      x-perfis: [ADMIN, COORDENADOR]
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200": { description: Cancelado., content: { application/json: { schema: { $ref: "#/components/schemas/Apadrinhamento" } } } }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+        "403": { $ref: "#/components/responses/SemPermissao" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+        "422": { $ref: "#/components/responses/RegraNegocio" }
+
+  # ================================================================ Admin • Imagens
+  /admin/imagens:
+    post:
+      tags: [Admin • Imagens]
+      operationId: enviarImagem
+      summary: Envia uma foto (JPG, PNG ou WEBP, até 5 MB)
+      description: Use o `id` devolvido em `imagem_ids` (itens e pedidos escolares) ou em `imagem_capa_id` (evento).
+      x-perfis: [ADMIN, COORDENADOR]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [arquivo]
+              properties:
+                arquivo: { type: string, format: binary }
+      responses:
+        "201": { description: Enviada., content: { application/json: { schema: { $ref: "#/components/schemas/Imagem" } } } }
+        "400": { $ref: "#/components/responses/Validacao" }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+        "403": { $ref: "#/components/responses/SemPermissao" }
+        "413": { description: Arquivo acima do limite., content: { application/json: { schema: { $ref: "#/components/schemas/Erro" } } } }
+
+  /admin/imagens/{id}:
+    get:
+      tags: [Admin • Imagens]
+      operationId: buscarImagem
+      summary: Dados da imagem
+      x-perfis: [ADMIN, COORDENADOR]
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200": { description: Imagem., content: { application/json: { schema: { $ref: "#/components/schemas/Imagem" } } } }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+        "403": { $ref: "#/components/responses/SemPermissao" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+    delete:
+      tags: [Admin • Imagens]
+      operationId: excluirImagem
+      summary: Exclui (só se não estiver em uso)
+      x-perfis: [ADMIN, COORDENADOR]
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "204": { description: Excluída. }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+        "403": { $ref: "#/components/responses/SemPermissao" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+        "409": { $ref: "#/components/responses/Conflito" }
+
+  # ================================================================ Admin • Pedidos
+  /admin/pedidos:
+    get:
+      tags: [Admin • Pedidos]
+      operationId: listarPedidos
+      summary: Pedidos (filtros e busca)
+      x-perfis: [ADMIN, COORDENADOR]
+      parameters:
+        - { name: evento_id, in: query, schema: { type: integer } }
+        - { name: tipo_pedido, in: query, schema: { $ref: "#/components/schemas/TipoEvento" } }
+        - { name: status_pagamento, in: query, schema: { type: string }, example: "PAGO,PENDENTE" }
+        - { name: busca, in: query, schema: { type: string }, description: "Nome, e-mail ou código (PED-000123)." }
+        - { name: retirado, in: query, schema: { type: boolean } }
+        - { $ref: "#/components/parameters/Page" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200": { description: Página., content: { application/json: { schema: { $ref: "#/components/schemas/PaginaPedidoAdmin" } } } }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+        "403": { $ref: "#/components/responses/SemPermissao" }
+
+  /admin/pedidos/{id}:
+    get:
+      tags: [Admin • Pedidos]
+      operationId: buscarPedido
+      summary: Detalhe com o histórico de e-mails
+      x-perfis: [ADMIN, COORDENADOR]
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200":
+          description: Pedido.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/PedidoAdmin" }
+                  - type: object
+                    properties:
+                      emails: { type: array, items: { $ref: "#/components/schemas/EmailEnvio" } }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+        "403": { $ref: "#/components/responses/SemPermissao" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+
+  /admin/pedidos/{id}/sincronizar:
+    post:
+      tags: [Admin • Pedidos]
+      operationId: sincronizarPedido
+      summary: Consulta o gateway e acerta o pedido
+      x-perfis: [ADMIN, COORDENADOR]
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200": { $ref: "#/components/responses/PedidoAdmin" }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+        "403": { $ref: "#/components/responses/SemPermissao" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+        "502": { $ref: "#/components/responses/ServicoExterno" }
+
+  /admin/pedidos/{id}/confirmar-pagamento:
+    patch:
+      tags: [Admin • Pedidos]
+      operationId: confirmarPagamentoManual
+      summary: Confirmação manual (só gateway SIMULADO)
+      x-perfis: [ADMIN, COORDENADOR]
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200": { $ref: "#/components/responses/PedidoAdmin" }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+        "403": { $ref: "#/components/responses/SemPermissao" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+        "422": { $ref: "#/components/responses/RegraNegocio" }
+
+  /admin/pedidos/{id}/cancelar:
+    patch:
+      tags: [Admin • Pedidos]
+      operationId: cancelarPedido
+      summary: PENDENTE → CANCELADO (devolve estoque e cancela o Pix)
+      x-perfis: [ADMIN, COORDENADOR]
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200": { $ref: "#/components/responses/PedidoAdmin" }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+        "403": { $ref: "#/components/responses/SemPermissao" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+        "422": { $ref: "#/components/responses/RegraNegocio" }
+
+  /admin/pedidos/{id}/retirada:
+    patch:
+      tags: [Admin • Pedidos]
+      operationId: marcarRetirada
+      summary: Registra que o comprador retirou os itens (bazar, PAGO)
+      x-perfis: [ADMIN, COORDENADOR]
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200": { $ref: "#/components/responses/PedidoAdmin" }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+        "403": { $ref: "#/components/responses/SemPermissao" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+        "422": { $ref: "#/components/responses/RegraNegocio" }
+
+  /admin/pedidos/{id}/reenviar-email:
+    post:
+      tags: [Admin • Pedidos]
+      operationId: reenviarEmailConfirmacao
+      summary: Reenvia o e-mail de confirmação (com a retirada)
+      x-perfis: [ADMIN, COORDENADOR]
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "202":
+          description: Colocado na fila.
+          content: { application/json: { schema: { type: object, properties: { mensagem: { type: string } } } } }
+        "401": { $ref: "#/components/responses/NaoAutenticado" }
+        "403": { $ref: "#/components/responses/SemPermissao" }
+        "404": { $ref: "#/components/responses/NaoEncontrado" }
+        "422": { $ref: "#/components/responses/RegraNegocio" }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Token do login do core (backend-csds). Em desenvolvimento, use POST /auth/dev-token.
+    asaasWebhook:
+      type: apiKey
+      in: header
+      name: asaas-access-token
+      description: Token definido no cadastro do webhook no painel do Asaas (ASAAS_WEBHOOK_TOKEN).
+
+  parameters:
+    Id: { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+    EventoId: { name: eventoId, in: path, required: true, schema: { type: integer, minimum: 1 } }
+    ItemCarrinhoId: { name: itemCarrinhoId, in: path, required: true, schema: { type: integer, minimum: 1 } }
+    Token: { name: token, in: path, required: true, schema: { type: string, format: uuid } }
+    Page: { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+    Limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+
+  responses:
+    Validacao:
+      description: Dado em formato inválido.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Erro" } } }
+    NaoAutenticado:
+      description: Sem token, token inválido ou expirado.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Erro" } } }
+    SemPermissao:
+      description: Perfil sem permissão (só ADMIN e COORDENADOR).
+      content: { application/json: { schema: { $ref: "#/components/schemas/Erro" } } }
+    NaoEncontrado:
+      description: Registro não encontrado (ou não público).
+      content: { application/json: { schema: { $ref: "#/components/schemas/Erro" } } }
+    Conflito:
+      description: O dado mudou antes (estoque, reserva) ou há vínculos.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Erro" } } }
+    RegraNegocio:
+      description: Formato certo, mas a regra de negócio não permite.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Erro" } } }
+    MuitasTentativas:
+      description: Limite de requisições atingido.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Erro" } } }
+    ServicoExterno:
+      description: O Asaas (ou outro serviço externo) falhou.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Erro" } } }
+    Carrinho:
+      description: Carrinho.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Carrinho" } } }
+    PedidoPublico:
+      description: Pedido (visão do cliente).
+      content: { application/json: { schema: { $ref: "#/components/schemas/PedidoPublico" } } }
+    PedidoAdmin:
+      description: Pedido (visão do admin).
+      content: { application/json: { schema: { $ref: "#/components/schemas/PedidoAdmin" } } }
+
+  schemas:
+    Erro:
+      type: object
+      required: [status, message]
+      properties:
+        status: { type: string, const: error }
+        message: { type: string }
+    Centavos:
+      type: integer
+      minimum: 0
+      description: Valor em centavos (1500 = R$ 15,00).
+      examples: [1500]
+    DataHora: { type: string, format: date-time }
+    Meta:
+      type: object
+      required: [page, limit, total, totalPages]
+      properties:
+        page: { type: integer }
+        limit: { type: integer }
+        total: { type: integer }
+        totalPages: { type: integer }
+
+    Perfil: { type: string, enum: [ADMIN, COORDENADOR, PROFESSOR] }
+    UsuarioAutenticado:
+      type: object
+      properties:
+        id: { type: string }
+        nome: { type: string }
+        email: { type: string }
+        perfil: { $ref: "#/components/schemas/Perfil" }
+
+    TipoEvento: { type: string, enum: [BAZAR, APADRINHAMENTO] }
+    StatusEvento:
+      type: string
+      enum: [RASCUNHO, PUBLICADO, ENCERRADO, CANCELADO]
+      description: Status gravado (decisão do admin).
+    SituacaoEvento:
+      type: string
+      enum: [RASCUNHO, AGENDADO, ABERTO, ENCERRADO, CANCELADO]
+      description: Calculada pelo status + datas. Só ABERTO aceita pedidos.
+    CategoriaItem: { type: string, enum: [ROUPA_INFANTIL, ROUPA_ADULTA, CALCADOS, BRINQUEDOS_LIVROS, ACESSORIOS, OUTROS] }
+    QualidadeItem: { type: string, enum: [NOVO, BOM_ESTADO, USADO] }
+    StatusItem: { type: string, enum: [DISPONIVEL, ESGOTADO, INATIVO] }
+    OrdenacaoItem: { type: string, enum: [recentes, menor_preco, maior_preco, nome], default: recentes }
+    StatusApadrinhamento: { type: string, enum: [DISPONIVEL, RESERVADO, APADRINHADO, ENTREGUE, CANCELADO] }
+    StatusPagamento: { type: string, enum: [PENDENTE, PAGO, CANCELADO, EXPIRADO, ESTORNADO] }
+    FormaRetirada: { type: string, enum: [RETIRADA_LOCAL, ENTREGA], description: Por enquanto só RETIRADA_LOCAL é aceita. }
+    GatewayPagamento: { type: string, enum: [ASAAS, SIMULADO] }
+
+    ImagemResumo:
+      type: object
+      required: [id, url_imagem, ordem]
+      properties:
+        id: { type: integer }
+        url_imagem: { type: string, description: "Caminho relativo à API, ex.: /uploads/abc.jpg", examples: [/uploads/seed/casaco-1.png] }
+        ordem: { type: integer }
+    Imagem:
+      type: object
+      properties:
+        id: { type: integer }
+        url_imagem: { type: string }
+        nome_arquivo: { type: string }
+        mime_type: { type: string, enum: [image/jpeg, image/png, image/webp] }
+        tamanho_bytes: { type: integer }
+        criado_em: { $ref: "#/components/schemas/DataHora" }
+
+    ResumoEvento:
+      type: object
+      properties:
+        itens_total: { type: integer }
+        itens_disponiveis: { type: integer }
+        apadrinhamentos_total: { type: integer }
+        apadrinhamentos_disponiveis: { type: integer }
+        apadrinhamentos_concluidos: { type: integer, description: APADRINHADO + ENTREGUE }
+        pedidos_pagos: { type: integer }
+        valor_arrecadado: { $ref: "#/components/schemas/Centavos" }
+    Evento:
+      type: object
+      properties:
+        id: { type: integer }
+        tipo_evento: { $ref: "#/components/schemas/TipoEvento" }
+        nome_evento: { type: string }
+        descricao: { type: [string, "null"] }
+        data_inicio: { $ref: "#/components/schemas/DataHora" }
+        data_fim: { $ref: "#/components/schemas/DataHora" }
+        status_evento: { $ref: "#/components/schemas/StatusEvento" }
+        situacao: { $ref: "#/components/schemas/SituacaoEvento" }
+        imagem_capa_id: { type: [integer, "null"] }
+        imagem_capa: { oneOf: [{ $ref: "#/components/schemas/ImagemResumo" }, { type: "null" }] }
+        local_retirada: { type: [string, "null"] }
+        instrucoes_retirada: { type: [string, "null"] }
+        criado_por_usuario_id: { type: [string, "null"] }
+        publicado_em: { oneOf: [{ $ref: "#/components/schemas/DataHora" }, { type: "null" }] }
+        resumo: { $ref: "#/components/schemas/ResumoEvento" }
+        criado_em: { $ref: "#/components/schemas/DataHora" }
+        atualizado_em: { $ref: "#/components/schemas/DataHora" }
+    CriarEvento:
+      type: object
+      required: [tipo_evento, nome_evento, data_inicio, data_fim]
+      properties:
+        tipo_evento: { $ref: "#/components/schemas/TipoEvento" }
+        nome_evento: { type: string, minLength: 3, maxLength: 120, examples: [Bazar de Natal 2026] }
+        descricao: { type: [string, "null"], maxLength: 2000 }
+        data_inicio: { type: string, examples: ["2026-12-10"] }
+        data_fim: { type: string, examples: ["2026-12-24"] }
+        imagem_capa_id: { type: [integer, "null"] }
+        local_retirada: { type: [string, "null"], minLength: 5, maxLength: 200, examples: [Casa São Domingos Sávio] }
+        instrucoes_retirada: { type: [string, "null"], maxLength: 500, examples: ["Seg a sex, 8h às 17h. Leve o código do pedido."] }
+    AtualizarEvento:
+      type: object
+      minProperties: 1
+      properties:
+        nome_evento: { type: string, minLength: 3, maxLength: 120 }
+        descricao: { type: [string, "null"] }
+        data_inicio: { type: string }
+        data_fim: { type: string }
+        imagem_capa_id: { type: [integer, "null"] }
+        local_retirada: { type: [string, "null"] }
+        instrucoes_retirada: { type: [string, "null"] }
+    RevisaoPublicacao:
+      type: object
+      properties:
+        pode_publicar: { type: boolean }
+        checklist:
+          type: array
+          items:
+            type: object
+            properties:
+              texto: { type: string }
+              ok: { type: boolean }
+              obrigatorio: { type: boolean }
+
+    BazarItem:
+      type: object
+      properties:
+        id: { type: integer }
+        evento_id: { type: integer }
+        nome: { type: string }
+        descricao: { type: [string, "null"] }
+        preco: { $ref: "#/components/schemas/Centavos" }
+        categoria: { $ref: "#/components/schemas/CategoriaItem" }
+        qualidade: { $ref: "#/components/schemas/QualidadeItem" }
+        quantidade_disponivel: { type: integer }
+        status: { $ref: "#/components/schemas/StatusItem" }
+        imagens: { type: array, items: { $ref: "#/components/schemas/ImagemResumo" } }
+        criado_em: { $ref: "#/components/schemas/DataHora" }
+        atualizado_em: { $ref: "#/components/schemas/DataHora" }
+    CriarBazarItem:
+      type: object
+      required: [nome, preco, categoria, qualidade]
+      properties:
+        nome: { type: string, minLength: 2, maxLength: 120, examples: [Casaco infantil 8 anos] }
+        descricao: { type: [string, "null"], maxLength: 1000 }
+        preco: { type: integer, minimum: 1, maximum: 1000000, examples: [1500] }
+        categoria: { $ref: "#/components/schemas/CategoriaItem" }
+        qualidade: { $ref: "#/components/schemas/QualidadeItem" }
+        quantidade_disponivel: { type: integer, minimum: 0, default: 1 }
+        imagem_ids: { type: array, maxItems: 8, items: { type: integer }, description: Na ordem do carrossel. }
+    AtualizarBazarItem:
+      type: object
+      minProperties: 1
+      properties:
+        nome: { type: string }
+        descricao: { type: [string, "null"] }
+        preco: { type: integer, minimum: 1 }
+        categoria: { $ref: "#/components/schemas/CategoriaItem" }
+        qualidade: { $ref: "#/components/schemas/QualidadeItem" }
+        quantidade_disponivel: { type: integer, minimum: 0 }
+        status: { type: string, enum: [DISPONIVEL, INATIVO] }
+        imagem_ids: { type: array, items: { type: integer } }
+    PaginaBazarItem:
+      type: object
+      properties:
+        data: { type: array, items: { $ref: "#/components/schemas/BazarItem" } }
+        meta: { $ref: "#/components/schemas/Meta" }
+
+    ApadrinhamentoPublico:
+      type: object
+      description: Sem nome, foto, idade, sexo ou escola da criança (LGPD).
+      properties:
+        id: { type: integer }
+        evento_id: { type: integer }
+        codigo: { type: string, examples: [AP-001] }
+        nome_pedido: { type: string }
+        produtos_solicitados: { type: array, items: { type: string } }
+        bilhete: { type: [string, "null"] }
+        valor: { $ref: "#/components/schemas/Centavos" }
+        status: { $ref: "#/components/schemas/StatusApadrinhamento" }
+        tags: { type: array, items: { type: string } }
+        imagens: { type: array, items: { $ref: "#/components/schemas/ImagemResumo" }, description: Obras feitas pela criança. }
+        criado_em: { $ref: "#/components/schemas/DataHora" }
+        atualizado_em: { $ref: "#/components/schemas/DataHora" }
+    Apadrinhamento:
+      allOf:
+        - { $ref: "#/components/schemas/ApadrinhamentoPublico" }
+        - type: object
+          properties:
+            codigo_crianca_core: { type: [string, "null"], description: Vínculo interno com o cadastro do core. Nunca público. }
+    CriarApadrinhamento:
+      type: object
+      required: [nome_pedido, produtos_solicitados, valor]
+      properties:
+        nome_pedido: { type: string, minLength: 3, maxLength: 120, examples: [Kit de material escolar] }
+        produtos_solicitados: { type: array, minItems: 1, maxItems: 30, items: { type: string }, examples: [[Caderno de 96 folhas, Lápis de cor]] }
+        valor: { type: integer, minimum: 1, maximum: 500000, examples: [6800] }
+        bilhete: { type: [string, "null"], maxLength: 500 }
+        tags: { type: array, maxItems: 10, items: { type: string }, examples: [["#desenho", "#histórias"]] }
+        imagem_ids: { type: array, maxItems: 6, items: { type: integer } }
+        codigo_crianca_core: { type: [string, "null"], maxLength: 64 }
+    AtualizarApadrinhamento:
+      type: object
+      minProperties: 1
+      properties:
+        nome_pedido: { type: string }
+        produtos_solicitados: { type: array, items: { type: string } }
+        valor: { type: integer, minimum: 1 }
+        bilhete: { type: [string, "null"] }
+        tags: { type: array, items: { type: string } }
+        imagem_ids: { type: array, items: { type: integer } }
+        codigo_crianca_core: { type: [string, "null"] }
+    PaginaApadrinhamentoPublico:
+      type: object
+      properties:
+        data: { type: array, items: { $ref: "#/components/schemas/ApadrinhamentoPublico" } }
+        meta: { $ref: "#/components/schemas/Meta" }
+    PaginaApadrinhamento:
+      type: object
+      properties:
+        data: { type: array, items: { $ref: "#/components/schemas/Apadrinhamento" } }
+        meta: { $ref: "#/components/schemas/Meta" }
+
+    Carrinho:
+      type: object
+      properties:
+        token: { type: string, format: uuid }
+        evento_id: { type: [integer, "null"] }
+        total_selecionado: { $ref: "#/components/schemas/Centavos" }
+        quantidade_selecionada: { type: integer }
+        avisos: { type: array, items: { type: string } }
+        itens:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: integer, description: itemCarrinhoId }
+              item_id: { type: integer }
+              quantidade: { type: integer }
+              selecionado: { type: boolean }
+              adicionado_em: { $ref: "#/components/schemas/DataHora" }
+              item:
+                type: object
+                properties:
+                  evento_id: { type: integer }
+                  nome: { type: string }
+                  preco: { $ref: "#/components/schemas/Centavos" }
+                  categoria: { $ref: "#/components/schemas/CategoriaItem" }
+                  qualidade: { $ref: "#/components/schemas/QualidadeItem" }
+                  quantidade_disponivel: { type: integer }
+                  status: { $ref: "#/components/schemas/StatusItem" }
+                  imagem_url: { type: [string, "null"] }
+        criado_em: { $ref: "#/components/schemas/DataHora" }
+        atualizado_em: { $ref: "#/components/schemas/DataHora" }
+
+    CriarPedido:
+      type: object
+      required: [tipo_pedido, evento_id, nome_completo, email, telefone, cpf]
+      properties:
+        tipo_pedido: { $ref: "#/components/schemas/TipoEvento" }
+        evento_id: { type: integer, examples: [1] }
+        nome_completo: { type: string, minLength: 5, maxLength: 120, description: Nome e sobrenome., examples: [Maria da Silva] }
+        email: { type: string, format: email, description: Recebe o Pix e a confirmação com a retirada., examples: [maria@email.com] }
+        telefone: { type: string, description: DDD + número (só dígitos ou com máscara)., examples: [(83) 98888-7777] }
+        cpf: { type: string, description: Exigido pelo Asaas. Validado pelos dígitos verificadores., examples: [529.982.247-25] }
+        forma_retirada: { $ref: "#/components/schemas/FormaRetirada" }
+        itens:
+          type: array
+          description: 'BAZAR "Comprar agora".'
+          items:
+            type: object
+            required: [item_id]
+            properties:
+              item_id: { type: integer }
+              quantidade: { type: integer, minimum: 1, maximum: 99, default: 1 }
+          examples: [[{ item_id: 2, quantidade: 1 }]]
+        carrinho_token: { type: string, format: uuid, description: BAZAR a partir do carrinho (itens marcados). }
+        apadrinhamento_pedido_id: { type: integer, description: APADRINHAMENTO. }
+
+    PedidoPublico:
+      type: object
+      description: O que o cliente vê. Sem CPF, e-mail ou telefone.
+      properties:
+        token: { type: string, format: uuid }
+        codigo: { type: string, examples: [PED-000123] }
+        tipo_pedido: { $ref: "#/components/schemas/TipoEvento" }
+        status_pagamento: { $ref: "#/components/schemas/StatusPagamento" }
+        valor_total: { $ref: "#/components/schemas/Centavos" }
+        evento: { type: object, properties: { id: { type: integer }, nome_evento: { type: string } } }
+        itens:
+          type: array
+          items:
+            type: object
+            properties:
+              item_id: { type: integer }
+              nome: { type: string }
+              quantidade: { type: integer }
+              preco_unitario: { $ref: "#/components/schemas/Centavos" }
+        apadrinhamento:
+          oneOf:
+            - type: "null"
+            - type: object
+              properties:
+                codigo: { type: string }
+                nome_pedido: { type: string }
+                produtos_solicitados: { type: array, items: { type: string } }
+        pix:
+          description: Só enquanto PENDENTE.
+          oneOf:
+            - type: "null"
+            - type: object
+              properties:
+                codigo_pix: { type: string, description: Pix copia e cola. }
+                qr_code_base64: { type: string, description: "Imagem PNG em base64 (use em <img src=\"data:image/png;base64,...\">)." }
+                expira_em: { $ref: "#/components/schemas/DataHora" }
+        data_pagamento: { oneOf: [{ $ref: "#/components/schemas/DataHora" }, { type: "null" }] }
+        retirada:
+          description: Só depois de PAGO (bazar).
+          oneOf:
+            - type: "null"
+            - type: object
+              properties:
+                forma: { $ref: "#/components/schemas/FormaRetirada" }
+                local: { type: [string, "null"] }
+                instrucoes: { type: [string, "null"] }
+                retirado_em: { oneOf: [{ $ref: "#/components/schemas/DataHora" }, { type: "null" }] }
+        pode_simular_pagamento: { type: boolean }
+        criado_em: { $ref: "#/components/schemas/DataHora" }
+
+    PedidoAdmin:
+      type: object
+      properties:
+        id: { type: integer }
+        codigo: { type: string }
+        token: { type: string, format: uuid }
+        tipo_pedido: { $ref: "#/components/schemas/TipoEvento" }
+        evento_id: { type: integer }
+        apadrinhamento_pedido_id: { type: [integer, "null"] }
+        nome_completo: { type: string }
+        email: { type: string }
+        telefone: { type: string }
+        cpf_mascarado: { type: string, examples: ["***.982.247-**"] }
+        forma_retirada: { $ref: "#/components/schemas/FormaRetirada" }
+        local_retirada: { type: [string, "null"] }
+        valor_total: { $ref: "#/components/schemas/Centavos" }
+        status_pagamento: { $ref: "#/components/schemas/StatusPagamento" }
+        gateway: { $ref: "#/components/schemas/GatewayPagamento" }
+        gateway_cobranca_id: { type: [string, "null"] }
+        txid: { type: [string, "null"] }
+        expira_em: { oneOf: [{ $ref: "#/components/schemas/DataHora" }, { type: "null" }] }
+        data_pagamento: { oneOf: [{ $ref: "#/components/schemas/DataHora" }, { type: "null" }] }
+        retirado_em: { oneOf: [{ $ref: "#/components/schemas/DataHora" }, { type: "null" }] }
+        observacao_interna: { type: [string, "null"] }
+        itens:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: integer }
+              item_id: { type: integer }
+              nome_item_snapshot: { type: string }
+              quantidade: { type: integer }
+              preco_unitario: { $ref: "#/components/schemas/Centavos" }
+        criado_em: { $ref: "#/components/schemas/DataHora" }
+        atualizado_em: { $ref: "#/components/schemas/DataHora" }
+    PaginaPedidoAdmin:
+      type: object
+      properties:
+        data: { type: array, items: { $ref: "#/components/schemas/PedidoAdmin" } }
+        meta: { $ref: "#/components/schemas/Meta" }
+    EmailEnvio:
+      type: object
+      properties:
+        id: { type: integer }
+        tipo: { type: string, enum: [PEDIDO_CRIADO, PAGAMENTO_CONFIRMADO, AVISO_EQUIPE, APADRINHAMENTO_ENTREGUE, PAGAMENTO_FORA_DO_PRAZO] }
+        destinatario: { type: string }
+        assunto: { type: string }
+        status: { type: string, enum: [PENDENTE, ENVIADO, FALHOU] }
+        tentativas: { type: integer }
+        ultimo_erro: { type: [string, "null"] }
+        enviado_em: { oneOf: [{ $ref: "#/components/schemas/DataHora" }, { type: "null" }] }
+        criado_em: { $ref: "#/components/schemas/DataHora" }
+
+security:
+  - bearerAuth: []

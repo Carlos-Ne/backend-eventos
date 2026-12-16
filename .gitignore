@@ -1,5 +1,12 @@
 node_modules/
 dist/
+coverage/
 .env
 *.log
 /infra-docs
+
+# Arquivos gerados em tempo de execução
+uploads/*
+!uploads/seed/
+!uploads/.gitkeep
+storage/

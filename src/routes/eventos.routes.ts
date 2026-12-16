@@ -1,14 +1,16 @@
-import { Router } from 'express';
-// Quando tiver o controller de eventos no container.ts, importe-o aqui:
-import { eventoController } from '../repositories/container';
+// =================================================================
+// ROTAS PÚBLICAS de eventos (o que o cliente vê). Só leitura.
+//   GET /eventos                              "Eventos abertos"
+//   GET /eventos/:id                          detalhe + resumo
+//   GET /eventos/:eventoId/itens              vitrine do bazar
+//   GET /eventos/:eventoId/apadrinhamentos    pedidos escolares
+// =================================================================
+import { Router } from "express"
+import { apadrinhamentoController, bazarItemController, eventoController } from "../container"
 
-export const eventosRoutes = Router();
+export const eventosRoutes = Router()
 
-//Exemplos de endpoints para Evento:
-eventosRoutes.get('/', eventoController.listar);
-eventosRoutes.get('/:id', eventoController.buscarPorId);
-eventosRoutes.post('/', eventoController.criar);
-eventosRoutes.patch('/:id', eventoController.atualizar);
-eventosRoutes.delete('/:id', eventoController.remover);
-
-export default eventosRoutes;
+eventosRoutes.get("/", eventoController.listarPublicos)
+eventosRoutes.get("/:id", eventoController.buscarPublico)
+eventosRoutes.get("/:eventoId/itens", bazarItemController.listarPublicosDoEvento)
+eventosRoutes.get("/:eventoId/apadrinhamentos", apadrinhamentoController.listarPublicosDoEvento)

@@ -1,13 +1,9 @@
-import { Router } from 'express';
-import { authController } from '../repositories/container';
-import { authMiddleware, requireRole } from '../middlewares/auth.middleware';
+// ROTAS de autenticação de desenvolvimento (o login real é do core).
+import { Router } from "express"
+import { authController, autenticar } from "../container"
 
-export const authRoutes = Router();
+export const authRoutes = Router()
 
-// Rota pública de login
-authRoutes.post('/login', authController.login);
-
-// Rotas de usuários protegidas
-authRoutes.get('/vendedores', authMiddleware, authController.listarVendedores);
-authRoutes.get('/usuarios', authMiddleware, requireRole(['ADMIN']), authController.listarTodos);
-authRoutes.post('/usuarios', authMiddleware, requireRole(['ADMIN']), authController.cadastrar);
+authRoutes.get("/modo", authController.modoAtual)
+authRoutes.post("/dev-token", authController.gerarTokenDev)
+authRoutes.get("/eu", autenticar, authController.eu)

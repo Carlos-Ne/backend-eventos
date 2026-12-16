@@ -1,59 +1,38 @@
-import { Request, Response, NextFunction } from 'express';
-import jwt from 'jsonwebtoken';
-import { AppError } from '../utils/AppError';
-import { CargoUsuario } from '../models/usuario.model';
+// =================================================================
+// MIDDLEWARES DE AUTENTICAÇÃO E PERMISSÃO
+// -----------------------------------------------------------------
+// autenticar: lê "Authorization: Bearer <token>" e pergunta ao
+//             verificador (core ou local) quem é o usuário.
+// autorizar:  confere o perfil. Regra da equipe: ADMIN e COORDENADOR
+//             gerem eventos; PROFESSOR não.
+// Mesmo comportamento do backend-csds (authenticateUser / authorizeRoles).
+// =================================================================
+import { NextFunction, Request, Response } from "express"
+import { IVerificadorDeToken } from "../gateways/auth/auth.gateway"
+import { Perfil } from "../models/usuario.model"
+import { NaoAutenticadoError, SemPermissaoError } from "../utils/AppError"
 
-interface TokenPayload {
-  id: string;
-  email: string;
-  cargo: CargoUsuario;
-  iat: number;
-  exp: number;
-}
+export function criarAutenticacao(verificador: IVerificadorDeToken) {
+  return async function autenticar(req: Request, _res: Response, next: NextFunction): Promise<void> {
+    const cabecalho = req.headers.authorization
+    if (!cabecalho) throw new NaoAutenticadoError("Cabeçalho de autorização ausente.")
 
-export function authMiddleware(
-  req: Request,
-  _res: Response,
-  next: NextFunction
-): void {
-  const authHeader = req.headers.authorization;
+    const [esquema, token, ...sobra] = cabecalho.split(" ")
+    if (esquema !== "Bearer" || !token || sobra.length > 0) {
+      throw new NaoAutenticadoError("Formato de autorização inválido. Use 'Bearer <token>'.")
+    }
 
-  if (!authHeader) {
-    throw new AppError('Token de autenticação não fornecido.', 401);
-  }
-
-  const [, token] = authHeader.split(' ');
-
-  if (!token) {
-    throw new AppError('Formato do token inválido. Esperado Bearer <TOKEN>.', 401);
-  }
-
-  try {
-    const secret = process.env.JWT_SECRET || 'mr_construcao_secret_key_super_segura_tecinfo_2026';
-    const decoded = jwt.verify(token, secret) as TokenPayload;
-
-    req.usuario = {
-      id: decoded.id,
-      email: decoded.email,
-      cargo: decoded.cargo,
-    };
-
-    return next();
-  } catch {
-    throw new AppError('Token inválido ou expirado.', 401);
+    req.usuario = await verificador.verificar(token)
+    next()
   }
 }
 
-export function requireRole(allowedRoles: CargoUsuario[]) {
+export function autorizar(...perfis: readonly Perfil[]) {
   return (req: Request, _res: Response, next: NextFunction): void => {
-    if (!req.usuario) {
-      throw new AppError('Usuário não autenticado.', 401);
+    if (!req.usuario) throw new NaoAutenticadoError("Usuário não autenticado.")
+    if (!perfis.includes(req.usuario.perfil)) {
+      throw new SemPermissaoError("Só administração e coordenação podem gerenciar eventos.")
     }
-
-    if (!allowedRoles.includes(req.usuario.cargo)) {
-      throw new AppError('Acesso não autorizado para o cargo do usuário.', 403);
-    }
-
-    return next();
-  };
+    next()
+  }
 }

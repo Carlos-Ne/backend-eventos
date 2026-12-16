@@ -1,163 +1,296 @@
-datasource db {
-  provider = "postgresql" // Ajuste para mysql, sqlite ou sqlserver se necessário
-  url      = env("DATABASE_URL")
-}
+// =====================================================================
+// MODELAGEM DO BANCO — MÓDULO DE EVENTOS (Casa São Domingos Sávio)
+// ---------------------------------------------------------------------
+// Banco: PostgreSQL 18 · ORM: Prisma 7.10
+//
+// Segue o padrão da branch cardev: nomes das colunas em snake_case,
+// tabelas no plural (@@map), ids inteiros e dinheiro em CENTAVOS (Int):
+// R$ 15,00 é gravado como 1500. Nunca usar número com vírgula para
+// dinheiro (0.1 + 0.2 = 0.30000000000000004 no JavaScript).
+//
+// O que mudou em relação à cardev (v1):
+//   - Campos de "situação" que eram texto livre viraram ENUMS. Assim o
+//     próprio banco recusa valores inválidos (ex.: status "AGENDADOO").
+//   - Evento ganhou local e instruções de retirada (vão no e-mail).
+//   - Pedido ganhou CPF (exigido pelo Asaas), token de acesso público,
+//     dados da cobrança no gateway e data de retirada.
+//   - Carrinho ganhou token público (o id sequencial era adivinhável).
+//   - PedidoItem agora tem chave estrangeira para BazarItem.
+//   - Nova tabela email_envios: fila e histórico dos e-mails.
+//   - Índices e restrições de unicidade para evitar duplicidades.
+//
+// O SQL equivalente (DDL) está em prisma/migrations e em prisma/sql/ddl.sql.
+// A carga inicial (DML) está em prisma/sql/dml.sql.
+// =====================================================================
 
 generator client {
+  // Mesmo gerador do backend-csds (core).
   provider = "prisma-client-js"
 }
 
-model Pedido {
-  id                       Int                      @id @default(autoincrement())
-  tipo_pedido              String
-  evento_id                Int
-  apadrinhamento_pedido_id Int?                     // Opcional, pois liga pedidos a apadrinhamento_pedidos
-  nome_completo            String
-  email                    String
-  telefone                 String
-  forma_retirada           String
-  endereco_entrega         String?
-  local_retirada           String?
-  valor_total              Int                      // No diagrama indicado como tipo numérico inteiro
-  status_pagamento         String
-  txid                     String?
-  codigo_pix               String?
-  qr_code                  String?
-  expira_em                DateTime?
-  data_pagamento           DateTime?
-  criado_em                DateTime                 @default(now())
-  atualizado_em            DateTime                 @updatedAt
-
-  // Relações
-  evento                   Evento                   @relation(fields: [evento_id], references: [id])
-  apadrinhamento_pedido    ApadrinhamentoPedido?    @relation(fields: [apadrinhamento_pedido_id], references: [id])
-  itens                    PedidoItem[]
-
-  @@map("pedidos")
+datasource db {
+  provider = "postgresql"
+  // A URL do banco fica em prisma.config.ts (regra do Prisma 7).
 }
 
-model PedidoItem {
-  id                 Int      @id @default(autoincrement())
-  pedido_id          Int
-  item_id            Int
-  nome_item_snapshot String
-  quantidade         Int
-  preco_unitario     Int      // Conforme indicado por '123' no diagrama
+// =====================================================================
+// ENUMS (valores permitidos)
+// =====================================================================
+
+/// Os dois tipos de evento obrigatórios do módulo.
+enum TipoEvento {
+  BAZAR
+  APADRINHAMENTO
+
+  @@map("tipo_evento")
+}
+
+/// Ciclo de vida GRAVADO do evento. A "situação" exibida (AGENDADO,
+/// ABERTO...) é calculada a partir deste status + datas. Ver evento.model.ts.
+enum StatusEvento {
+  RASCUNHO
+  PUBLICADO
+  ENCERRADO
+  CANCELADO
+
+  @@map("status_evento")
+}
+
+enum CategoriaItem {
+  ROUPA_INFANTIL
+  ROUPA_ADULTA
+  CALCADOS
+  BRINQUEDOS_LIVROS
+  ACESSORIOS
+  OUTROS
+
+  @@map("categoria_item")
+}
+
+enum QualidadeItem {
+  NOVO
+  BOM_ESTADO
+  USADO
+
+  @@map("qualidade_item")
+}
+
+/// DISPONIVEL e ESGOTADO acompanham a quantidade. INATIVO é decisão do admin.
+enum StatusItem {
+  DISPONIVEL
+  ESGOTADO
+  INATIVO
+
+  @@map("status_item")
+}
+
+/// DISPONIVEL → RESERVADO (Pix gerado) → APADRINHADO (pago) → ENTREGUE.
+enum StatusApadrinhamento {
+  DISPONIVEL
+  RESERVADO
+  APADRINHADO
+  ENTREGUE
+  CANCELADO
+
+  @@map("status_apadrinhamento")
+}
+
+/// Por enquanto só RETIRADA_LOCAL é aceita (regra no service).
+/// ENTREGA já existe no banco para não precisar de migração no futuro.
+enum FormaRetirada {
+  RETIRADA_LOCAL
+  ENTREGA
+
+  @@map("forma_retirada")
+}
+
+enum StatusPagamento {
+  PENDENTE
+  PAGO
+  CANCELADO
+  EXPIRADO
+  ESTORNADO
+
+  @@map("status_pagamento")
+}
+
+/// Quem gerou o Pix: o Asaas (real) ou o simulador (desenvolvimento).
+enum GatewayPagamento {
+  ASAAS
+  SIMULADO
+
+  @@map("gateway_pagamento")
+}
+
+enum TipoEmail {
+  PEDIDO_CRIADO
+  PAGAMENTO_CONFIRMADO
+  AVISO_EQUIPE
+  APADRINHAMENTO_ENTREGUE
+  PAGAMENTO_FORA_DO_PRAZO
+
+  @@map("tipo_email")
+}
+
+enum StatusEmail {
+  PENDENTE
+  ENVIADO
+  FALHOU
+
+  @@map("status_email")
+}
+
+// =====================================================================
+// EVENTOS
+// =====================================================================
+
+model Evento {
+  id                    Int          @id @default(autoincrement())
+  tipo_evento           TipoEvento
+  nome_evento           String       @db.VarChar(120)
+  descricao             String?      @db.VarChar(2000)
+  data_inicio           DateTime     @db.Timestamptz(3)
+  data_fim              DateTime     @db.Timestamptz(3)
+  status_evento         StatusEvento @default(RASCUNHO)
+  imagem_capa_id        Int?
+  /// Onde o comprador do bazar busca os itens (vai no e-mail de confirmação).
+  local_retirada        String?      @db.VarChar(200)
+  /// Dias, horários e o que levar. Ex.: "Seg a sex, 8h às 17h. Leve o código do pedido."
+  instrucoes_retirada   String?      @db.VarChar(500)
+  /// Id do usuário do core que criou o evento (auditoria simples).
+  criado_por_usuario_id String?      @db.VarChar(64)
+  publicado_em          DateTime?    @db.Timestamptz(3)
+  criado_em             DateTime     @default(now()) @db.Timestamptz(3)
+  atualizado_em         DateTime     @updatedAt @db.Timestamptz(3)
 
   // Relações
-  pedido             Pedido   @relation(fields: [pedido_id], references: [id], onDelete: Cascade)
+  imagem_capa     Imagem?                @relation("EventoCapa", fields: [imagem_capa_id], references: [id], onDelete: SetNull)
+  pedidos         Pedido[]
+  apadrinhamentos ApadrinhamentoPedido[]
+  bazar_itens     BazarItem[]
 
-  @@map("pedido_itens")
+  @@index([status_evento, tipo_evento])
+  @@map("eventos")
 }
+
+// =====================================================================
+// BAZAR
+// =====================================================================
+
+model BazarItem {
+  id                    Int           @id @default(autoincrement())
+  evento_id             Int
+  nome                  String        @db.VarChar(120)
+  descricao             String?       @db.VarChar(1000)
+  /// Centavos.
+  preco                 Int
+  categoria             CategoriaItem
+  qualidade             QualidadeItem
+  quantidade_disponivel Int
+  status                StatusItem    @default(DISPONIVEL)
+  criado_em             DateTime      @default(now()) @db.Timestamptz(3)
+  atualizado_em         DateTime      @updatedAt @db.Timestamptz(3)
+
+  // Relações
+  evento         Evento            @relation(fields: [evento_id], references: [id], onDelete: Restrict)
+  imagens        BazarItemImagem[]
+  carrinho_itens CarrinhoItem[]
+  pedido_itens   PedidoItem[]
+
+  @@index([evento_id, status])
+  @@map("bazar_itens")
+}
+
+model BazarItemImagem {
+  id        Int @id @default(autoincrement())
+  item_id   Int
+  imagem_id Int
+  /// Posição no carrossel (1, 2, 3...).
+  ordem     Int
+
+  // Relações
+  item   BazarItem @relation(fields: [item_id], references: [id], onDelete: Cascade)
+  imagem Imagem    @relation(fields: [imagem_id], references: [id], onDelete: Cascade)
+
+  @@unique([item_id, imagem_id])
+  @@map("bazar_item_imagens")
+}
+
+// =====================================================================
+// APADRINHAMENTO ESCOLAR
+// ---------------------------------------------------------------------
+// LGPD: não existe nome, foto, idade, sexo ou escola da criança.
+// `codigo_crianca_core` liga ao cadastro no core e NUNCA sai nas rotas
+// públicas.
+// =====================================================================
 
 model ApadrinhamentoPedido {
-  id                   Int                           @id @default(autoincrement())
+  id                   Int                  @id @default(autoincrement())
   evento_id            Int
-  codigo               String
-  nome_pedido          String
-  produtos_solicitados Json                          // Indicado por '{ }' no diagrama
-  bilhete              String?
+  /// AP-001, AP-002... gerado pelo sistema, único dentro do evento.
+  codigo               String               @db.VarChar(20)
+  nome_pedido          String               @db.VarChar(120)
+  /// Lista de textos. Ex.: ["Mochila", "Estojo", "Caderno 96 folhas"]
+  produtos_solicitados Json
+  bilhete              String?              @db.VarChar(500)
+  /// Centavos.
   valor                Int
-  status               String
-  codigo_crianca_core  String?
-  criado_em            DateTime                      @default(now())
-  atualizado_em        DateTime                      @updatedAt
+  status               StatusApadrinhamento @default(DISPONIVEL)
+  codigo_crianca_core  String?              @db.VarChar(64)
+  criado_em            DateTime             @default(now()) @db.Timestamptz(3)
+  atualizado_em        DateTime             @updatedAt @db.Timestamptz(3)
 
   // Relações
-  evento               Evento                        @relation(fields: [evento_id], references: [id])
-  pedidos              Pedido[]
-  tags                 ApadrinhamentoTag[]
-  imagens              ApadrinhamentoPedidoImagem[]
+  evento  Evento                       @relation(fields: [evento_id], references: [id], onDelete: Restrict)
+  pedidos Pedido[]
+  tags    ApadrinhamentoTag[]
+  imagens ApadrinhamentoPedidoImagem[]
 
+  @@unique([evento_id, codigo])
+  @@index([evento_id, status])
   @@map("apadrinhamento_pedidos")
 }
 
 model ApadrinhamentoTag {
-  id                       Int                  @id @default(autoincrement())
+  id                       Int    @id @default(autoincrement())
   apadrinhamento_pedido_id Int
-  tag                      String
+  /// Sempre em minúsculas e sem "#": "desenho", "futebol".
+  tag                      String @db.VarChar(30)
 
   // Relações
-  apadrinhamento_pedido    ApadrinhamentoPedido @relation(fields: [apadrinhamento_pedido_id], references: [id], onDelete: Cascade)
+  apadrinhamento_pedido ApadrinhamentoPedido @relation(fields: [apadrinhamento_pedido_id], references: [id], onDelete: Cascade)
 
+  @@unique([apadrinhamento_pedido_id, tag])
+  @@index([tag])
   @@map("apadrinhamento_tags")
 }
 
 model ApadrinhamentoPedidoImagem {
-  id                       Int                  @id @default(autoincrement())
+  id                       Int @id @default(autoincrement())
   apadrinhamento_pedido_id Int
   imagem_id                Int
   ordem                    Int
 
   // Relações
-  apadrinhamento_pedido    ApadrinhamentoPedido @relation(fields: [apadrinhamento_pedido_id], references: [id], onDelete: Cascade)
-  imagem                   Imagem               @relation(fields: [imagem_id], references: [id], onDelete: Cascade)
+  apadrinhamento_pedido ApadrinhamentoPedido @relation(fields: [apadrinhamento_pedido_id], references: [id], onDelete: Cascade)
+  imagem                Imagem               @relation(fields: [imagem_id], references: [id], onDelete: Cascade)
 
+  @@unique([apadrinhamento_pedido_id, imagem_id])
   @@map("apadrinhamento_pedido_imagens")
 }
 
-model Evento {
-  id               Int                    @id @default(autoincrement())
-  tipo_evento      String
-  nome_evento      String
-  descricao        String?
-  data_inicio      DateTime
-  data_fim         DateTime
-  status_evento    String
-  imagem_capa_id   Int?
-  criado_em        DateTime               @default(now())
-  atualizado_em    DateTime               @updatedAt
-
-  // Relações
-  imagem_capa      Imagem?                @relation("EventoCapa", fields: [imagem_capa_id], references: [id])
-  pedidos          Pedido[]
-  apadrinhamentos  ApadrinhamentoPedido[]
-  bazar_itens      BazarItem[]
-
-  @@map("eventos")
-}
-
-model BazarItem {
-  id                   Int                  @id @default(autoincrement())
-  evento_id            Int
-  nome                 String
-  descricao            String?
-  preco                Int                  // Conforme indicado por '123' no diagrama
-  categoria            String
-  qualidade            String
-  quantidade_disponivel Int
-  status               String
-  criado_em            DateTime             @default(now())
-  atualizado_em        DateTime             @updatedAt
-
-  // Relações
-  evento               Evento               @relation(fields: [evento_id], references: [id])
-  imagens              BazarItemImagem[]
-  carrinho_itens       CarrinhoItem[]
-
-  @@map("bazar_itens")
-}
-
-model BazarItemImagem {
-  id        Int       @id @default(autoincrement())
-  item_id   Int
-  imagem_id Int
-  ordem     Int
-
-  // Relações
-  item      BazarItem @relation(fields: [item_id], references: [id], onDelete: Cascade)
-  imagem    Imagem    @relation(fields: [imagem_id], references: [id], onDelete: Cascade)
-
-  @@map("bazar_item_imagens")
-}
+// =====================================================================
+// IMAGENS (arquivos guardados no próprio servidor, pasta uploads/)
+// =====================================================================
 
 model Imagem {
-  id                     Int                          @id @default(autoincrement())
-  url_imagem             String
-  nome_arquivo           String
-  mime_type              String
-  tamanho_bytes          Int
-  criado_em              DateTime                     @default(now())
+  id            Int      @id @default(autoincrement())
+  /// Caminho público, relativo à API. Ex.: /uploads/3f9c...e1.jpg
+  url_imagem    String   @db.VarChar(500)
+  nome_arquivo  String   @db.VarChar(255)
+  mime_type     String   @db.VarChar(50)
+  tamanho_bytes Int
+  criado_em     DateTime @default(now()) @db.Timestamptz(3)
 
   // Relações reversas
   eventos_capa           Evento[]                     @relation("EventoCapa")
@@ -167,31 +300,140 @@ model Imagem {
   @@map("imagens")
 }
 
+// =====================================================================
+// CARRINHO (sem login: o front guarda o token)
+// =====================================================================
+
 model Carrinho {
-  id            Int            @id @default(autoincrement())
-  criado_em     DateTime       @default(now())
-  atualizado_em DateTime       @updatedAt
+  id            Int      @id @default(autoincrement())
+  /// Identificador público. O id sequencial nunca sai na API.
+  token         String   @unique @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  criado_em     DateTime @default(now()) @db.Timestamptz(3)
+  atualizado_em DateTime @updatedAt @db.Timestamptz(3)
 
   // Relações
-  itens         CarrinhoItem[]
+  itens CarrinhoItem[]
 
   @@map("carrinhos")
 }
 
 model CarrinhoItem {
-  id            Int       @id @default(autoincrement())
+  id            Int      @id @default(autoincrement())
   carrinho_id   Int
   item_id       Int
   quantidade    Int
-  selecionado   Boolean   @default(true)
-  adicionado_em DateTime  @default(now())
+  /// Checkbox da tela do carrinho: só os marcados entram na compra.
+  selecionado   Boolean  @default(true)
+  adicionado_em DateTime @default(now()) @db.Timestamptz(3)
 
   // Relações
-  carrinho      Carrinho  @relation(fields: [carrinho_id], references: [id], onDelete: Cascade)
-  item          BazarItem @relation(fields: [item_id], references: [id])
+  carrinho Carrinho  @relation(fields: [carrinho_id], references: [id], onDelete: Cascade)
+  item     BazarItem @relation(fields: [item_id], references: [id], onDelete: Cascade)
 
+  @@unique([carrinho_id, item_id])
   @@map("carrinho_itens")
 }
 
-// Nota: A tabela `_prisma_migrations` visível no diagrama é gerenciada automaticamente pelo Prisma Migrate 
-// e não deve ser declarada manualmente no schema.prisma.
+// =====================================================================
+// PEDIDOS (compra no bazar OU apadrinhamento)
+// =====================================================================
+
+model Pedido {
+  id                       Int              @id @default(autoincrement())
+  /// Identificador público do pedido (link da tela de pagamento e do e-mail).
+  token                    String           @unique @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tipo_pedido              TipoEvento
+  evento_id                Int
+  apadrinhamento_pedido_id Int?
+  nome_completo            String           @db.VarChar(120)
+  email                    String           @db.VarChar(191)
+  /// Só dígitos (DDD + número).
+  telefone                 String           @db.VarChar(11)
+  /// Só dígitos. Exigido pelo Asaas para emitir a cobrança.
+  cpf                      String           @db.VarChar(11)
+  forma_retirada           FormaRetirada    @default(RETIRADA_LOCAL)
+  endereco_entrega         String?          @db.VarChar(300)
+  /// "Foto" do local de retirada no momento da compra.
+  local_retirada           String?          @db.VarChar(200)
+  /// Centavos, sempre calculado no servidor.
+  valor_total              Int
+  status_pagamento         StatusPagamento  @default(PENDENTE)
+  gateway                  GatewayPagamento
+  /// Id da cobrança no Asaas (pay_...). Usado pelo webhook para achar o pedido.
+  gateway_cobranca_id      String?          @unique @db.VarChar(64)
+  txid                     String?          @db.VarChar(64)
+  /// Pix "copia e cola".
+  codigo_pix               String?
+  /// Imagem do QR Code em base64 (PNG).
+  qr_code                  String?
+  expira_em                DateTime?        @db.Timestamptz(3)
+  data_pagamento           DateTime?        @db.Timestamptz(3)
+  /// Quando o comprador retirou os itens na Casa (bazar).
+  retirado_em              DateTime?        @db.Timestamptz(3)
+  /// Anotações do sistema para a equipe (ex.: pagamento após expirar).
+  observacao_interna       String?          @db.VarChar(500)
+  criado_em                DateTime         @default(now()) @db.Timestamptz(3)
+  atualizado_em            DateTime         @updatedAt @db.Timestamptz(3)
+
+  // Relações
+  evento                Evento                @relation(fields: [evento_id], references: [id], onDelete: Restrict)
+  apadrinhamento_pedido ApadrinhamentoPedido? @relation(fields: [apadrinhamento_pedido_id], references: [id], onDelete: Restrict)
+  itens                 PedidoItem[]
+  emails                EmailEnvio[]
+
+  @@index([status_pagamento, expira_em])
+  @@index([evento_id])
+  @@index([email])
+  @@map("pedidos")
+}
+
+model PedidoItem {
+  id                 Int    @id @default(autoincrement())
+  pedido_id          Int
+  item_id            Int
+  /// Nome e preço no momento da compra: mudar o item depois não altera o pedido.
+  nome_item_snapshot String @db.VarChar(120)
+  quantidade         Int
+  /// Centavos.
+  preco_unitario     Int
+
+  // Relações
+  pedido Pedido    @relation(fields: [pedido_id], references: [id], onDelete: Cascade)
+  item   BazarItem @relation(fields: [item_id], references: [id], onDelete: Restrict)
+
+  @@index([item_id])
+  @@map("pedido_itens")
+}
+
+// =====================================================================
+// E-MAILS (fila + histórico)
+// ---------------------------------------------------------------------
+// Todo e-mail é primeiro GRAVADO aqui como PENDENTE e depois enviado.
+// Se o servidor de e-mail estiver fora do ar, o agendador tenta de novo
+// (até 3 vezes). Assim a confirmação nunca se perde.
+// =====================================================================
+
+model EmailEnvio {
+  id            Int         @id @default(autoincrement())
+  pedido_id     Int?
+  tipo          TipoEmail
+  destinatario  String      @db.VarChar(191)
+  assunto       String      @db.VarChar(200)
+  corpo_html    String
+  corpo_texto   String
+  status        StatusEmail @default(PENDENTE)
+  tentativas    Int         @default(0)
+  ultimo_erro   String?     @db.VarChar(500)
+  enviado_em    DateTime?   @db.Timestamptz(3)
+  criado_em     DateTime    @default(now()) @db.Timestamptz(3)
+  atualizado_em DateTime    @updatedAt @db.Timestamptz(3)
+
+  // Relações
+  pedido Pedido? @relation(fields: [pedido_id], references: [id], onDelete: SetNull)
+
+  @@index([status, tentativas])
+  @@map("email_envios")
+}
+
+// Nota: a tabela `_prisma_migrations` é gerenciada pelo Prisma Migrate e
+// não deve ser declarada aqui.
